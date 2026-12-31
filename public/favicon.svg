@@ -1,8 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <title>Battlefield</title>
-  <rect width="64" height="64" rx="12" fill="#23241e"/>
-  <path fill="#a9a964" d="M32 8C18 8 12 18 12 32l-8 4v4h28z"/>
-  <path fill="#efe0b0" d="M12 44h20v12c-12 0-19-4-20-12z"/>
-  <path fill="#b9bdbb" fill-rule="evenodd" d="M32 12h12V4h4v8h8v28H32zM32 20v12h20V20z"/>
-  <path fill="#b9bdbb" d="M32 44h20v12H32z"/>
-</svg>
