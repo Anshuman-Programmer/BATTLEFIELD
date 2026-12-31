@@ -1,5 +1,5 @@
 // Puts the field on the screen and listens to the visitor.
-import { Scene, WebGLRenderer } from 'three'
+import { Scene, Vector3, WebGLRenderer } from 'three'
 import { Blasts } from './blast.js'
 import { build, debris } from './buildings.js'
 import { BETWEEN, DEEP, FLIGHT, KIND, PROP, ROLE, toRim, WIDE } from './field.js'
@@ -16,7 +16,7 @@ import { Troops } from './troops.js'
 import { View } from './view.js'
 import { makeWorks } from './works.js'
 import './style.css'
-import { balance, open } from './hud.js'
+import { balance, open, release, used } from './hud.js'
 
 const $ = (id) => document.getElementById(id)
 const PLACES = {
@@ -150,13 +150,39 @@ let softEdge = true
 $('edge').onclick = () => { softEdge = !softEdge; $('edge').setAttribute('aria-pressed', softEdge) }
 const shell = (x, z, r = 2 + Math.random() * 3) => worker.postMessage({ type: 'explode', x, z, r })
 view.onclick = (px, py) => {
+  if (!shelling) return followAt(px, py)
   const at = view.pick(px, py)
-  if (at && shelling) shell(at.x, at.z)
+  if (at) shell(at.x, at.z)
 }
-$('shell').onclick = () => {
-  shelling = !shelling
+/** A double click goes there, and closer. */
+view.ondouble = (px, py) => {
+  if (shelling) return view.onclick(px, py)
+  const at = view.pick(px, py)
+  if (!at) return
+  free()
+  const { far, turn, tilt } = view.goal
+  view.go({ x: at.x, z: at.z, far: Math.max(Math.min(far, view.now.far) * 0.45, 14), turn, tilt })
+  view.ease = 5
+}
+const aim = (on) => {
+  shelling = on
   $('shell').setAttribute('aria-pressed', shelling)
   canvas.classList.toggle('aiming', shelling)
+}
+$('shell').onclick = () => aim(!shelling)
+addEventListener('keydown', (e) => { if (e.key === 'Escape') { aim(false); free() } })
+// The buttons for the camera work for as long as they are held down, like the keys they stand for.
+for (const button of document.querySelectorAll('[data-hold]')) {
+  const code = button.dataset.hold
+  let since = 0
+  const press = () => { since = performance.now(); view.keys.add(code) }
+  // Even the shortest tap does something one can see.
+  const lift = () => setTimeout(() => view.keys.delete(code), Math.max(170 - (performance.now() - since), 0))
+  button.addEventListener('pointerdown', (e) => { if (e.button === 0) { button.setPointerCapture(e.pointerId); press() } })
+  for (const name of ['pointerup', 'pointercancel']) button.addEventListener(name, lift)
+  button.addEventListener('contextmenu', (e) => e.preventDefault())
+  // From the keyboard there is a click without a pointer.
+  button.addEventListener('click', (e) => { if (e.detail === 0) { press(); lift() } })
 }
 $('barrage').onclick = () => {
   const { x, z, far } = view.now
@@ -239,7 +265,7 @@ function follow() {
   if (p.dead && troops.age(watched) > 6) return watch(watchedRole)
   view.goal.x = p.x; view.goal.z = p.z
   // Look from another side when a house comes between.
-  if (beat % 30 === 0 && hidden(p.x, p.z, view.goal.turn, view.goal.far)) view.goal.turn = clearTurn(p.x, p.z, view.goal.turn, view.goal.far)
+  if (!view.turned && beat % 30 === 0 && hidden(p.x, p.z, view.goal.turn, view.goal.far)) view.goal.turn = clearTurn(p.x, p.z, view.goal.turn, view.goal.far)
 }
 let watchedRole = null
 /** The bomber the camera flies with, or -1. */
@@ -288,7 +314,49 @@ const WATCH = {
   scout: { army: 1, role: ROLE.JEEP, far: 20, turn: -0.8, tilt: 0.3 }, hauler: { army: 1, role: ROLE.TRUCK, far: 26, turn: -0.8, tilt: 0.3 },
 }
 for (const button of document.querySelectorAll('[data-watch]')) button.onclick = () => watch(WATCH[button.dataset.watch])
-canvas.addEventListener('pointerdown', () => { watched = escort = -1; view.goal.lift = 0 })
+/** Let go of whoever the camera follows. Turning and zooming do not: only moving away does. */
+function free() {
+  watched = escort = -1
+  view.goal.lift = 0
+  release()
+}
+view.onpan = free
+view.onuse = used
+/** Follow the fighter under the pointer, if there is one. */
+const spot = new Vector3()
+function followAt(px, py) {
+  // From high up they are too small to choose one.
+  if (view.now.far > 260) return
+  const box = canvas.getBoundingClientRect(), ground = view.pick(px, py), eye = view.camera.position
+  const reach = ground ? Math.hypot(ground.x - eye.x, ground.y - eye.y, ground.z - eye.z) + 12 : Infinity
+  let best = -1, least = 34
+  troops.pose.forEach((p, i) => {
+    if (p.dead || troops.housed(i)) return
+    const big = p.role === ROLE.ARMOUR || p.role === ROLE.WALKER || p.role === ROLE.TRUCK || p.role === ROLE.JEEP
+    spot.set(p.x, p.y + (big ? 1.6 : 0.9), p.z)
+    // Not somebody behind the hill or the bank that was clicked.
+    const away = spot.distanceTo(eye)
+    if (away > reach) return
+    spot.project(view.camera)
+    if (spot.z > 1) return
+    // Something big close by fills more of the screen.
+    const size = ((big ? 3 : 0.9) / away) * box.height * 2
+    const off = Math.hypot(box.left + ((spot.x + 1) / 2) * box.width - px, box.top + ((1 - spot.y) / 2) * box.height - py) - size
+    if (off < least) { least = off; best = i }
+  })
+  if (best < 0) return
+  const p = troops.pose[best], { turn, tilt } = view.goal
+  const known = Object.values(WATCH).find((w) => w.army === p.army && w.role === p.role && !w.only)
+  const far = Math.min(view.goal.far, (known?.far ?? 14) * 1.4)
+  free()
+  escort = -1
+  watched = best
+  watchedRole = { army: p.army, role: p.role, far, turn, tilt }
+  view.go({ x: p.x, z: p.z, far, turn, tilt })
+  // The visitor has chosen this side.
+  view.turned = true
+  view.ease = 5
+}
 window.watch = (name) => (name === 'bomber' ? fly() : watch(WATCH[name]))
 
 function tally(s) {
@@ -362,6 +430,9 @@ function draw(now) {
 }
 window.look = (place, jump = true) => (watched = escort = -1, view.go(typeof place === 'string' ? placeOf(place) : place, jump))
 window.shell = shell
+window.view = view
+/** For the checks: who the camera follows. */
+window.followed = () => (escort >= 0 ? 'bomber' : watched)
 /** For the checks: both armies and their dead. */
 window.troops = troops
 /** A robot on dry land with others round it, for the pictures. */

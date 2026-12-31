@@ -25,6 +25,11 @@ const STRIKES = [
   ['data-raid="0"', 'raid0', 'Air raid', 'Human bombers hit the middle of the screen', 'N', true],
   ['data-raid="1"', 'raid1', 'Robot raid', 'Robot bombers hit the middle of the screen', 'M', true],
 ]
+const CAMERA = [
+  ['Equal', 'closer', 'Zoom in', 'Hold to go closer. Or scroll', '+'], ['Minus', 'further', 'Zoom out', 'Hold to go further away. Or scroll', '−'],
+  ['KeyQ', 'left', 'Turn left', 'Hold to turn. Or drag with the right button', 'Q'], ['KeyE', 'right', 'Turn right', 'Hold to turn. Or drag with the right button', 'E'],
+  ['KeyR', 'higher', 'Look from higher', 'Hold to see the field more from above', 'R'], ['KeyF', 'lower', 'Look from lower', 'Hold to go down to the ground', 'F'],
+]
 const button = (attrs, sign, name, tell, key = '', label = false) =>
   `<button type="button" ${attrs} aria-label="${name}" data-tip="${tell}"${key ? ` data-key="${key}" aria-keyshortcuts="${key}"` : ''}>${icon(sign)}${label ? `<b>${name}</b>` : ''}</button>`
 const watch = ([name, title, tell]) => button(`data-watch="${name}"`, name, title, tell, '', true)
@@ -49,6 +54,12 @@ document.body.insertAdjacentHTML('beforeend', `
     <a class="button" href="/about" target="_blank" aria-label="About" data-tip="How it works and all controls">${icon('about')}</a>
     <span class="stat" data-name="Craters" data-tip="Shell holes in the ground">${icon('crater')}<b id="craters">0</b></span>
     <span class="stat" data-name="Speed" data-tip="Pictures drawn every second">${icon('speed')}<b id="fps">0</b></span>
+  </div>
+  <div class="hud plate" id="camera" role="group" aria-label="Camera">${CAMERA.map(([code, sign, name, tell, key]) => button(`data-hold="${code}"`, sign, name, tell, key)).join('')}</div>
+  <div class="hud plate" id="hint" role="note" hidden>
+    <p class="mouse"><span><b>Drag</b> to move</span><span><b>Right-drag</b> to turn</span><span><b>Scroll</b> to zoom</span><span><b>Click a fighter</b> to follow</span></p>
+    <p class="touch"><span><b>One finger</b> to move</span><span><b>Two fingers</b> to zoom and turn</span><span><b>Tap a fighter</b> to follow</span></p>
+    <button type="button" id="known"><b>Got it</b></button>
   </div>
   <div class="hud" id="dock">
     <section class="plate humans" aria-label="Watch the humans"><h2>Humans</h2><div>${HUMANS.map(watch).join('')}${button('id="bomber"', 'bomber', 'Bomber', 'Fly along with a bomber', '', true)}</div></section>
@@ -103,8 +114,16 @@ document.addEventListener('click', (e) => {
     document.body.classList.remove('struck'); void b.offsetWidth; document.body.classList.add('struck')
   }
 })
-document.getElementById('field').addEventListener('pointerdown', () => mark(null))
-document.getElementById('field').addEventListener('wheel', () => mark(null), { passive: true })
+/** The camera has left the place or the fighter. */
+export const release = () => mark(null)
+
+// --- How to move, for those who are here for the first time. ---
+const hint = document.getElementById('hint')
+let going = 0
+const known = () => { hint.hidden = true; try { localStorage.setItem('knows-the-controls', '1') } catch { /* Then it is told again next time. */ } }
+document.getElementById('known').onclick = known
+/** The visitor has moved the camera: soon there is no more need to say how. */
+export const used = () => { if (!hint.hidden && !going) going = setTimeout(known, 7000) }
 
 // --- Keys do what the buttons do. ---
 const toggle = () => { hide(); document.body.classList.toggle('bare') }
@@ -126,5 +145,6 @@ export function open() {
   const screen = document.getElementById('loading')
   document.body.classList.remove('waiting')
   screen.classList.add('done')
+  try { hint.hidden = !!localStorage.getItem('knows-the-controls') } catch { hint.hidden = false }
   setTimeout(() => screen.remove(), 700)
 }
