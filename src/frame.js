@@ -1,10 +1,11 @@
 // One picture: shadow maps, the scene in high range, contact shadows, mist and the final colours.
 import {
   DepthTexture, HalfFloatType, LessEqualCompare, LinearFilter, Matrix4, Mesh, NearestFilter, OrthographicCamera, PlaneGeometry, RepeatWrapping, LinearMipmapLinearFilter,
-  Scene, ShaderMaterial, UnsignedIntType, Vector2, Vector3, WebGLRenderTarget, BackSide, SphereGeometry,
+  RedFormat, Scene, ShaderMaterial, UnsignedIntType, Vector2, Vector3, Vector4, WebGLRenderTarget, BackSide, SphereGeometry,
 } from 'three'
 import { COMMON, DETAIL_SHADER, SUN, shared } from './look.js'
 import { BETWEEN, DEEP, WIDE } from './field.js'
+import { quality } from './quality.js'
 
 const flat = 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }'
 
@@ -22,8 +23,7 @@ export class Frame {
     this.pass(new ShaderMaterial({ vertexShader: flat, fragmentShader: DETAIL_SHADER, depthTest: false }), noise)
     shared.detail.value = noise.texture
 
-    this.far = this.shadowMap(4096, 'far')
-    this.near = this.shadowMap(2048, 'near')
+    this.refine()
     this.sky = new Mesh(new SphereGeometry(1, 48, 24), new ShaderMaterial({
       uniforms: shared, side: BackSide, depthWrite: false,
       vertexShader: 'varying vec3 dir; void main() { dir = position; vec4 p = projectionMatrix * vec4(mat3(viewMatrix) * position, 1.0); gl_Position = p.xyww; }',
@@ -32,8 +32,7 @@ export class Frame {
     this.sky.frustumCulled = false
     this.sky.renderOrder = 5
 
-    this.size = new Vector2()
-    const uniforms = { ...shared, color: { value: null }, depth: { value: null }, shade: { value: null }, back: { value: new Matrix4() }, eye: { value: new Vector3() }, clip: { value: new Vector2() }, texel: { value: new Vector2() }, lensHeight: { value: 1 }, projectionMatrix_: { value: new Matrix4() }, viewMatrix_: { value: new Matrix4() }, haze: { value: 1 } }
+    const uniforms = { ...shared, color: { value: null }, depth: { value: null }, shade: { value: null }, back: { value: new Matrix4() }, eye: { value: new Vector3() }, clip: { value: new Vector2() }, texel: { value: new Vector2() }, lensHeight: { value: 1 }, projectionMatrix_: { value: new Matrix4() }, viewMatrix_: { value: new Matrix4() }, haze: { value: 1 }, steps: this.steps }
     this.uniforms = uniforms
     const space = this.space = /* glsl */ `
       ${COMMON}
@@ -44,6 +43,8 @@ export class Frame {
       uniform float lensHeight;
       uniform mat4 projectionMatrix_, viewMatrix_;
       uniform float haze;
+      // Steps for smoke, mirrors, contact shadows and blur.
+      uniform vec4 steps;
       varying vec2 vUv;
       // Metres to the edge of the map, less outside it; the border wanders a little.
       float inside(vec3 p) {
@@ -79,13 +80,14 @@ export class Frame {
           float turn = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831;
           float sum = 0.0;
           for (int i = 0; i < 12; i++) {
-            float t = (float(i) + 0.5) / 12.0, a = turn + float(i) * 2.39996;
+            if (float(i) >= steps.z) break;
+            float t = (float(i) + 0.5) / steps.z, a = turn + float(i) * 2.39996;
             vec2 uv = vUv + vec2(cos(a), sin(a)) * vec2(texel.x, texel.y) * (t * reach / perPixel);
             vec3 v = worldAt(uv, texture2D(depth, uv).r) - p;
             float l = length(v);
             sum += max(dot(v, n) / (l + 0.001) - 0.12, 0.0) * smoothstep(reach * 1.5, reach * 0.3, l);
           }
-          gl_FragColor = vec4(clamp(1.0 - sum / 12.0 * 2.5, 0.0, 1.0), far, 0.0, 1.0);
+          gl_FragColor = vec4(clamp(1.0 - sum / steps.z * 2.5, 0.0, 1.0), far, 0.0, 1.0);
         }`,
     })
     this.finish = new ShaderMaterial({
@@ -104,15 +106,16 @@ export class Frame {
         // Follow a mirrored ray over the picture until it goes behind something.
         vec4 mirrored(vec3 p, vec3 dir, float far) {
           mat4 there = projectionMatrix_ * viewMatrix_;
-          float t = 0.02 * far + 0.05, before = 0.0, jump = far * 0.005 + 0.05;
+          float t = 0.02 * far + 0.05, before = 0.0, jump = far * 0.005 + 0.05, longer = steps.y < 44.0 ? exp(4.59 / steps.y) : 1.11;
           for (int i = 0; i < 44; i++) {
+            if (float(i) >= steps.y) break;
             vec4 q = there * vec4(p + dir * t, 1.0);
             if (q.w <= 0.0) break;
             vec2 uv = q.xy / q.w * 0.5 + 0.5;
             if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) break;
             float behind = q.w - farAt(texture2D(depth, uv).r);
             if (behind > 0.0) {
-              if (behind > jump * 2.5 + 0.9) { before = t; t += jump; jump *= 1.11; continue; }
+              if (behind > jump * 2.5 + 0.9) { before = t; t += jump; jump *= longer; continue; }
               float lo = before, hi = t;
               for (int k = 0; k < 5; k++) {
                 float m = (lo + hi) * 0.5;
@@ -125,7 +128,7 @@ export class Frame {
             }
             before = t;
             t += jump;
-            jump *= 1.11;
+            jump *= longer;
           }
           return vec4(0.0);
         }
@@ -160,13 +163,16 @@ export class Frame {
           if (to <= from) return vec4(0.0, 0.0, 0.0, 1.0);
           smokeFar = from;
           vec3 sum = vec3(0.0);
-          float through = 1.0, step_ = (to - from) / 26.0, t = from + step_ * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+          float through = 1.0, step_ = (to - from) / steps.x, t = from + step_ * mix(0.5, fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))), steps.w > 0.0 ? 1.0 : 0.12);
+          // The noise that hides the steps is smoothed by the last pass. Without that pass there is hardly any.
           for (int i = 0; i < 26; i++, t += step_) {
+            // Nothing is seen through what is already thick.
+            if (float(i) >= steps.x || through < 0.01) break;
             vec3 q = eye + ray * t;
             float n = billow(q), thick = smokeAt(q, n);
             if (thick < 0.004) continue;
             // Bright where less of it lies towards the sun, dark in its folds and near the ground.
-float lit = clamp(0.36 + (n - billow(q + SUN * 15.0)) * 3.0 + (n - 0.5) * 0.9 + q.y * 0.0026, 0.0, 1.0);
+            float lit = clamp(0.36 + (n - billow(q + SUN * 15.0)) * 3.0 + (n - 0.5) * 0.9 + q.y * 0.0026, 0.0, 1.0);
             vec3 tone = mix(vec3(0.085, 0.080, 0.070), vec3(0.36, 0.335, 0.295), lit);
             float stop = 1.0 - exp(-thick * step_ * 0.06);
             sum += tone * stop * through;
@@ -182,13 +188,13 @@ float lit = clamp(0.36 + (n - billow(q + SUN * 15.0)) * 3.0 + (n - 0.5) * 0.9 + 
           vec3 ray = p - eye;
           float far = d >= 1.0 ? 3000.0 : length(ray);
           ray = normalize(ray);
-          if (d < 1.0 && all.a < 0.985) {
+          if (steps.y > 0.0 && d < 1.0 && all.a < 0.985) {
             vec3 r = normalize(vec3(ray.x, abs(ray.y) + 0.004, ray.z) + (vec3(texture2D(detail, p.xz / 3.1 + time * 0.006).rgb) - 0.5) * vec3(0.03, 0.0, 0.03));
             vec4 m = mirrored(p, r, far);
             c += (m.rgb - softSky(r) * 0.74) * (1.0 - all.a) * m.a;
             c = max(c, 0.0);
           }
-          if (d < 1.0) c *= mix(0.30, 1.0, contact(farAt(d)));
+          if (steps.z > 0.0 && d < 1.0) c *= mix(0.30, 1.0, contact(farAt(d)));
 
           // Towards the edge of the map only the colours of the land are left: grass, dry grass and mud run into each other.
           if (d < 1.0) c = mix(c, blot(p.xz), haze * pow(1.0 - smoothstep(-55.0, 105.0, inside(p)), 1.9));
@@ -216,8 +222,8 @@ float lit = clamp(0.36 + (n - billow(q + SUN * 15.0)) * 3.0 + (n - 0.5) * 0.9 + 
           // A long way off it pales into the air like everything else.
           bank.rgb = mix(bank.rgb, air * 0.9 * (1.0 - bank.a), (1.0 - exp(-pow(smokeFar / 780.0, 1.6))) * 0.8);
           // Land beyond the edge, and the sky low above it, never show through or over the smoke.
-          vec3 dim = mix(vec3(0.235, 0.22, 0.195), air * 0.9, (1.0 - exp(-pow(far / 1300.0, 1.6))) * 0.7) * (0.86 + 0.28 * billow(p));
-          float lost = d < 1.0 ? smoothstep(45.0, -50.0, toRim(p.xz)) : smoothstep(0.10, -0.02, ray.y);
+          float lost = d < 1.0 ? smoothstep(45.0, -50.0, toRim(p.xz)) : smoothstep(0.10, -0.02, ray.y), dimmed = lost > 0.0 ? 0.86 + 0.28 * billow(p) : 1.0;
+          vec3 dim = mix(vec3(0.235, 0.22, 0.195), air * 0.9, (1.0 - exp(-pow(far / 1300.0, 1.6))) * 0.7) * dimmed;
           c = mix(c, mix(c, dim, lost) * bank.a + bank.rgb, haze);
 
           // Film: a soft shoulder that leaves everything below paper white alone.
@@ -274,7 +280,8 @@ float lit = clamp(0.36 + (n - billow(q + SUN * 15.0)) * 3.0 + (n - 0.5) * 0.9 + 
           vec3 sum = own * own;
           float all = 1.0, start = hash1(gl_FragCoord.xy) * 6.283;
           for (int i = 1; i < 64; i++) {
-            float t = sqrt(float(i) / 64.0), a = start + float(i) * 2.39996;
+            if (float(i) >= steps.w) break;
+            float t = sqrt(float(i) / steps.w), a = start + float(i) * 2.39996;
             vec2 uv = vUv + vec2(cos(a), sin(a)) * t * wide * pixel;
             // What is sharp does not smear into what is not.
             float w = clamp(blurred(uv) / mine, 0.04, 1.0);
@@ -293,11 +300,24 @@ float lit = clamp(0.36 + (n - billow(q + SUN * 15.0)) * 3.0 + (n - 0.5) * 0.9 + 
     this.renderer.setRenderTarget(null)
   }
 
+  /** Follow src/quality.js. The sizes of the picture itself are seen to by `resize`. */
+  refine() {
+    this.steps ??= { value: new Vector4() }
+    this.steps.value.set(quality.smoke, quality.mirror, quality.contact, quality.lens)
+    for (const name of ['far', 'near']) {
+      const size = Math.min(quality[name], this.renderer.capabilities.maxTextureSize)
+      if (this[name]?.size === size) continue
+      this[name]?.target.dispose()
+      this[name] = this.shadowMap(size, name)
+      shared.shadowTexels.value[name === 'far' ? 'z' : 'w'] = 1 / size
+    }
+  }
+
   shadowMap(size, name) {
     const depthTexture = new DepthTexture(size, size, UnsignedIntType)
     depthTexture.compareFunction = LessEqualCompare
     depthTexture.minFilter = depthTexture.magFilter = LinearFilter
-    const target = new WebGLRenderTarget(size, size, { depthTexture })
+    const target = new WebGLRenderTarget(size, size, { depthTexture, format: RedFormat })
     shared[name === 'far' ? 'shadowFar' : 'shadowNear'].value = depthTexture
     return { size, name, target, camera: new OrthographicCamera(-1, 1, 1, -1, 1, 2000), at: new Vector3(NaN), radius: 0 }
   }
@@ -343,12 +363,14 @@ float lit = clamp(0.36 + (n - billow(q + SUN * 15.0)) * 3.0 + (n - 0.5) * 0.9 + 
   }
 
   resize(width, height) {
-    if (this.size.x === width && this.size.y === height) return
-    this.size.set(width, height)
+    const { samples } = quality, half = quality.contact ? 1 : 0, lens = quality.lens ? 1 : 0, made = `${width} ${height} ${samples} ${half} ${lens}`
+    if (this.made === made) return
+    this.made = made
     this.main?.dispose(); this.half?.dispose(); this.done?.dispose()
-    this.done = new WebGLRenderTarget(width, height, { depthBuffer: false, minFilter: LinearFilter, magFilter: LinearFilter })
-    this.main = new WebGLRenderTarget(width, height, { type: HalfFloatType, samples: 4, depthTexture: new DepthTexture(width, height, UnsignedIntType), minFilter: LinearFilter, magFilter: LinearFilter })
-    this.half = new WebGLRenderTarget(width >> 1, height >> 1, { type: HalfFloatType, depthBuffer: false, minFilter: NearestFilter, magFilter: NearestFilter })
+    // What a level does without takes no room.
+    this.done = new WebGLRenderTarget(lens ? width : 1, lens ? height : 1, { depthBuffer: false, minFilter: LinearFilter, magFilter: LinearFilter })
+    this.main = new WebGLRenderTarget(width, height, { type: HalfFloatType, samples, depthTexture: new DepthTexture(width, height, UnsignedIntType), minFilter: LinearFilter, magFilter: LinearFilter })
+    this.half = new WebGLRenderTarget(half ? width >> 1 : 1, half ? height >> 1 : 1, { type: HalfFloatType, depthBuffer: false, minFilter: NearestFilter, magFilter: NearestFilter })
     this.uniforms.color.value = this.main.texture
     this.uniforms.depth.value = this.main.depthTexture
     this.uniforms.shade.value = this.half.texture
@@ -367,9 +389,9 @@ float lit = clamp(0.36 + (n - billow(q + SUN * 15.0)) * 3.0 + (n - 0.5) * 0.9 + 
     u.clip.value.set(camera.near, camera.far)
     u.lensHeight.value = 2 * Math.tan((camera.fov * Math.PI) / 360)
     u.texel.value.set(1 / this.half.width, 1 / this.half.height)
-    this.pass(this.shadeMaterial, this.half)
+    if (quality.contact) this.pass(this.shadeMaterial, this.half)
     u.haze.value = soft ? 1 : 0
-    if (!soft) return this.pass(this.finish, null)
+    if (!soft || !quality.lens) return this.pass(this.finish, null)
     const lens = this.lens_
     this.pass(this.finish, this.done)
     u.done.value = this.done.texture

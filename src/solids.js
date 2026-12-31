@@ -4,6 +4,7 @@ import {
   BufferAttribute, BufferGeometry, DoubleSide, DynamicDrawUsage, Frustum, InstancedBufferAttribute, InstancedBufferGeometry, Matrix4, Mesh, ShaderMaterial, Sphere, Vector3,
 } from 'three'
 import { COMMON, LIGHT, shared } from './look.js'
+import { quality } from './quality.js'
 
 export const STUFF = { STONE: 0, PLASTER: 1, BRICK: 2, TILE: 3, WOOD: 4, SACK: 5, IRON: 6, BARK: 7, LEAF: 8, DARK: 9, EARTH: 10, GLASS: 11, SLATE: 12, FIR: 13, CLOTH: 14, SKIN: 15, HELMET: 16, OLIVE: 17, STEEL: 18, GUNMETAL: 19, TRACK: 20, EYE: 21, LEATHER: 22, PLATE: 23, CANVAS: 24, EDGE: 25, HOSE: 26, ROD: 27, BELT: 28, LENS: 29, WEBBING: 30, WOOL: 31, FITTING: 32, RUBBER: 33, STOCK: 34, LINK: 35, SHIRT: 40, HAIR: 41, CAPE: 42 }
 
@@ -536,6 +537,8 @@ const SQUARE = 32
 export class Scatter {
   constructor(shapes, reach) {
     this.reach = reach
+    /** Metres from the middle of the largest shape to its rim. */
+    this.size = Math.max(...shapes.map(([shape]) => { shape.computeBoundingSphere(); return shape.boundingSphere.radius }))
     this.meshes = shapes.map((levels) => levels.map((geometry) => {
       const g = new InstancedBufferGeometry()
       for (const name of ['position', 'normal', 'stuff', 'shade']) g.setAttribute(name, geometry.getAttribute(name))
@@ -568,6 +571,9 @@ export class Scatter {
       middle.divideScalar(list.length)
       return { variant, a, b, count: list.length, sphere: new Sphere(middle, SQUARE * 0.72 + 8) }
     })
+    /** What `arrange` chose last: eight times the number of each square, and the level of its shapes. */
+    this.chosen = new Int32Array(this.squares.length)
+    this.chose = -1
     const most = this.meshes.map((_, v) => this.squares.reduce((n, s) => n + (s.variant === v ? s.count : 0), 0))
     this.meshes.forEach((levels, v) => levels.forEach(({ geometry: g }) => {
       for (const name of ['i0', 'i1']) g.setAttribute(name, new InstancedBufferAttribute(new Float32Array(Math.max(most[v], 1) * 4), 4).setUsage(DynamicDrawUsage))
@@ -575,16 +581,35 @@ export class Scatter {
     }))
   }
 
+  /** The shape for something so far away, or -1 beyond them all. What is meant to be seen from everywhere always is. */
+  level(far) {
+    const { reach } = this
+    // Where the graphics card is weak, nothing is drawn that is no more than two or three pixels large.
+    if (quality.lean > 1 && far * quality.lean > this.size * 2600) return -1
+    for (let l = 0; l < reach.length; l++) if (far * (reach[l] < 3000 ? quality.lean : 1) < reach[l]) return l
+    return -1
+  }
+
   /** Fill the meshes with what this camera sees. `even` forces one level, for shadow maps. */
   arrange(frustum, eye, even = -1) {
-    const counts = this.meshes.map((levels) => levels.map(() => 0))
-    for (const s of this.squares) {
+    const { chosen } = this
+    let n = 0, same = true
+    for (let i = 0; i < this.squares.length; i++) {
+      const s = this.squares[i]
       if (!frustum.intersectsSphere(s.sphere)) continue
-      const far = eye ? Math.max(s.sphere.center.distanceTo(eye) - SQUARE * 0.5, 0) : 0
-      const levels = this.meshes[s.variant]
-      const level = even < 0 ? this.reach.findIndex((r) => far < r) : Math.min(even, levels.length - 1)
+      const far = eye ? Math.max(s.sphere.center.distanceTo(eye) - SQUARE * 0.5, 0) : 0, { length } = this.meshes[s.variant]
+      const level = even < 0 ? this.level(far) : Math.min(even, length - 1)
       if (level < 0) continue
-      const g = levels[level].geometry, at = counts[s.variant][level]
+      const mark = i * 8 + level
+      if (chosen[n] !== mark) { chosen[n] = mark; same = false }
+      n++
+    }
+    // Mostly the same squares are seen as the last time, and the graphics card has them already.
+    if (same && n === this.chose) { for (const m of this.all) m.visible = m.geometry.instanceCount > 0; return }
+    this.chose = n
+    const counts = this.meshes.map((levels) => levels.map(() => 0))
+    for (let k = 0; k < n; k++) {
+      const s = this.squares[chosen[k] >> 3], level = chosen[k] & 7, g = this.meshes[s.variant][level].geometry, at = counts[s.variant][level]
       g.attributes.i0.array.set(s.a, at * 4)
       g.attributes.i1.array.set(s.b, at * 4)
       counts[s.variant][level] = at + s.count

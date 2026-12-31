@@ -9,7 +9,7 @@
     "build:web": "vite build",
     "preview": "vite preview --port 5291 --strictPort",
     "sim": "node scripts/build-sim.mjs",
-    "test": "node scripts/build-sim.mjs test && node scripts/build-sim.mjs && node tests/wasm.mjs",
+    "test": "node scripts/build-sim.mjs test && node scripts/build-sim.mjs && node tests/wasm.mjs && node tests/quality.mjs",
     "shots": "node scripts/shots.mjs"
   },
   "dependencies": {

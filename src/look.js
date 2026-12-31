@@ -20,6 +20,8 @@ export const shared = {
   shadowFarMatrix: { value: new Matrix4() }, shadowNearMatrix: { value: new Matrix4() },
   /** Metres per texel of each shadow map, for the bias. */
   shadowTexels: { value: new Vector4(0.25, 0.05, 1 / 4096, 1 / 2048) },
+  /** How often a shadow map is read for each pixel, and 1 for ground without its finest bumps: see src/quality.js. */
+  shadowTaps: { value: 9 }, plain: { value: 0 },
 }
 for (const [name, value] of Object.entries(PALETTE)) shared[`c_${name}`] = { value }
 
@@ -93,12 +95,14 @@ export const LIGHT = /* glsl */ `
   uniform sampler2DShadow shadowFar, shadowNear;
   uniform mat4 shadowFarMatrix, shadowNearMatrix;
   uniform vec4 shadowTexels;
+  uniform float shadowTaps;
   float tapShadow(sampler2DShadow map, vec3 q, float texel, float wide, float turn) {
     float s = sin(turn), c = cos(turn);
     mat2 m = mat2(c, s, -s, c) * (texel * wide);
     float sum = texture(map, q);
     sum += texture(map, q + vec3(m * vec2(0.9, 0.3), 0.0)) + texture(map, q + vec3(m * vec2(-0.3, 0.9), 0.0));
     sum += texture(map, q + vec3(m * vec2(-0.9, -0.3), 0.0)) + texture(map, q + vec3(m * vec2(0.3, -0.9), 0.0));
+    if (shadowTaps < 9.0) return sum / 5.0;
     sum += texture(map, q + vec3(m * vec2(1.5, -1.3), 0.0)) + texture(map, q + vec3(m * vec2(1.3, 1.5), 0.0));
     sum += texture(map, q + vec3(m * vec2(-1.5, 1.3), 0.0)) + texture(map, q + vec3(m * vec2(-1.3, -1.5), 0.0));
     return sum / 9.0;
@@ -108,9 +112,10 @@ export const LIGHT = /* glsl */ `
     vec3 near = (shadowNearMatrix * vec4(p + n * shadowTexels.y * 1.6, 1.0)).xyz;
     vec3 far = (shadowFarMatrix * vec4(p + n * shadowTexels.x * 1.3, 1.0)).xyz;
     float lit = 1.0;
-    if (all(greaterThan(far.xy, vec2(0.0))) && all(lessThan(far.xy, vec2(1.0))) && far.z < 1.0) lit = tapShadow(shadowFar, vec3(far.xy, far.z - 0.0002), shadowTexels.z, 1.2, turn);
     vec2 edge = min(near.xy, 1.0 - near.xy);
     float inside = clamp(min(edge.x, edge.y) * 12.0, 0.0, 1.0);
+    // The wide map only counts where the close one does not reach.
+    if (inside < 1.0 && all(greaterThan(far.xy, vec2(0.0))) && all(lessThan(far.xy, vec2(1.0))) && far.z < 1.0) lit = tapShadow(shadowFar, vec3(far.xy, far.z - 0.0002), shadowTexels.z, 1.2, turn);
     if (inside > 0.0) lit = mix(lit, tapShadow(shadowNear, vec3(near.xy, near.z - 0.0002), shadowTexels.w, 1.9, turn), inside);
     return lit;
   }

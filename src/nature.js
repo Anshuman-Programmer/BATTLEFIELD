@@ -2,6 +2,7 @@
 import { BufferAttribute, DoubleSide, InstancedBufferAttribute, InstancedBufferGeometry, Mesh, ShaderMaterial } from 'three'
 import { PROP } from './field.js'
 import { COMMON, LIGHT, shared } from './look.js'
+import { quality } from './quality.js'
 import { Builder, Scatter, STUFF, lot, lots } from './solids.js'
 
 const shape = (make) => { const b = new Builder(); make(b); return b.geometry() }
@@ -307,7 +308,9 @@ export class Grass {
   follow(x, z, far) {
     this.meshes.forEach((m, i) => {
       m.material.uniforms.focus.value = [x, z]
-      m.visible = far < [170, 340, 760][i]
+      m.visible = far < [170, 340, 760][i] && i < quality.rings
+      // Nine numbers for each blade.
+      m.geometry.setDrawRange(0, quality.blades * 9)
     })
   }
 }

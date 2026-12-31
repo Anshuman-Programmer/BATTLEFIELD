@@ -3,12 +3,13 @@
 // the field, and cost next to nothing: each frame only hands on the numbers of the rows in the squares it sees.
 import { BufferAttribute, BufferGeometry, DataTexture, DynamicDrawUsage, FloatType, InstancedBufferAttribute, InstancedBufferGeometry, Mesh, NearestFilter, RGBAFormat, Sphere, Vector3 } from 'three'
 import { ROLE } from './field.js'
+import { quality } from './quality.js'
 import { FLESH, troopMaterials } from './solids.js'
 
 /** How many times its own size away the fine, the middle and the coarse shapes are used: for the living, the thrown and
     the resting. Beyond the last a body is a few pixels long: the living stay coarse, those in the table become `crude`. */
 export const FINE = 26, MIDDLE = 110, COARSE = 300
-export const detail = (far, radius) => (far < radius * FINE ? 0 : far < radius * MIDDLE ? 1 : far < radius * COARSE ? 2 : 3)
+export const detail = (away, radius, far = away * quality.lean) => (far < radius * FINE ? 0 : far < radius * MIDDLE ? 1 : away < radius * COARSE ? 2 : 3)
 
 export const BONES = 12
 /** Rows for those who are being thrown, and for those who rest. */
@@ -31,7 +32,7 @@ const CLEARED = 512
 const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi)
 
 /** The body, the head, thighs and shins of a shape, each as one tube of the paint there is most of: about fifty triangles. */
-function crude(shape) {
+export function crude(shape) {
   const get = (name) => shape.getAttribute(name).array, at = get('position'), stuff = get('stuff'), shade = get('shade'), bone = get('bone')
   const position = [], normal = [], out = { stuff: [], shade: [], bone: [] }
   for (const [of, sides] of [[1, 4], [11, 3], [2, 3], [3, 3], [4, 3], [5, 3]]) {
@@ -122,7 +123,7 @@ export class Fallen {
       if (!k) return null
       const grow = k.role === ROLE.WALKER ? this.grow.walker : this.grow.foot
       const made = troopMaterials(vertexShader, k.name === 'human' ? { PEOPLE: 1 } : {}, { bones: { value: this.table }, rest: { value: k.rest }, grow })
-      return { grow, radius: k.radius, meshes: [...k.shapes, crude(k.shapes[k.shapes.length - 1])].map((shape) => {
+      return { grow, radius: k.radius, meshes: k.shapes.map((shape) => {
         const g = new InstancedBufferGeometry()
         for (const name of ['position', 'normal', 'stuff', 'shade', 'bone']) g.setAttribute(name, shape.getAttribute(name))
         g.setAttribute('row', new InstancedBufferAttribute(new Float32Array(256), 1).setUsage(DynamicDrawUsage))

@@ -3,8 +3,9 @@
 import { DynamicDrawUsage, InstancedBufferAttribute, InstancedBufferGeometry, Mesh, Quaternion, Sphere, Vector3 } from 'three'
 import { STAGE } from './buildings.js'
 import { ROLE, STATE, UNIT } from './field.js'
-import { detail, MOVING, SHADOWS, WORDS } from './fallen.js'
+import { crude, detail, MOVING, SHADOWS, WORDS } from './fallen.js'
 import { catalogue } from './models.js'
+import { quality } from './quality.js'
 import { Bodies, fromAxes } from './ragdoll.js'
 import { Shades } from './shades.js'
 import { FLESH, lot, troopMaterials } from './solids.js'
@@ -117,7 +118,8 @@ const TICK = 0.05
 const SIZES = [[0.94, 1.07], [0.92, 1.12]]
 /** Seconds after which one who has fallen by the shader below lies still for good. */
 const STILL = 1.5
-const around = (a) => Math.atan2(Math.sin(a), Math.cos(a))
+const TURN = Math.PI * 2
+const around = (a) => a - Math.round(a / TURN) * TURN
 const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi)
 
 const rigOf = (kind) => ({ hip: +kind.rig.HIP, knee: +kind.rig.KNEE, shoulder: +kind.rig.PIVOT.match(/, ([\d.]+)/)[1], swing: +kind.rig.SWING })
@@ -128,6 +130,8 @@ class Pose {
   x = 0; y = 0; z = 0
   /** Turn and nod of the head, lift of both arms, lying flat, turn of the front wheels. */
   look = 0; nod = 0; left = 0; right = 0; flat = 0; steer = 0
+  /** How the engine and the ground shake a vehicle. */
+  rock = 0; roll = 0
   /** Its own size, seconds it has lain still, and whether src/fallen.js has its body. */
   size = 1; down = 0; body = false
   /** Where a point of the figure is now: the same bends as in the shader above. */
@@ -164,8 +168,8 @@ export class Troops {
     this.count = count
     this.kinds = catalogue().map((k) => {
       const { stride, ...defines } = k.rig
-      const made = troopMaterials(vertexShader, defines)
-      return { ...k, stride, size: k.size ?? (stride && k.role !== ROLE.WALKER ? SIZES[k.army] : [1, 1]), joints: stride ? rigOf(k) : null, meshes: k.shapes.map((shape) => {
+      const made = troopMaterials(vertexShader, defines), shapes = stride ? [...k.shapes, crude(k.shapes[k.shapes.length - 1])] : k.shapes
+      return { ...k, shapes, stride, size: k.size ?? (stride && k.role !== ROLE.WALKER ? SIZES[k.army] : [1, 1]), joints: stride ? rigOf(k) : null, meshes: shapes.map((shape) => {
         const g = new InstancedBufferGeometry()
         for (const name of ['position', 'normal', 'stuff', 'shade', 'bone']) g.setAttribute(name, shape.getAttribute(name))
         const mesh = new Mesh(g, made.paint)
@@ -198,6 +202,10 @@ export class Troops {
     this.ways = Float32Array.from({ length: count * 4 }, (_, i) => lot(i * 7 + 11))
     this.ball = new Sphere(new Vector3(), 1)
     this.pose = Array.from({ length: count }, () => new Pose())
+    /** Who was in the last picture, and how long the others have not been moved. */
+    this.seen = new Uint8Array(count).fill(1)
+    this.missed = new Float32Array(count)
+    this.beat = 0
   }
 
   /** The newest word from the simulation. */
@@ -293,8 +301,13 @@ export class Troops {
     // The fallen are as large as the living, from wherever one looks.
     const { foot, walker } = this.bodies.fallen.grow
     foot.value = 1 + grow * 1.5; walker.value = 1 + grow * 0.75
+    const { rest } = quality
+    this.beat++
     for (let i = 0; i < this.count; i++) {
-      this.place(i, k, dt, now)
+      // Whoever is out of sight, or no more than a dot, is not moved for every picture.
+      if (!this.seen[i] && (i + this.beat) % rest) { this.missed[i] += dt; continue }
+      this.place(i, k, dt + this.missed[i], now)
+      this.missed[i] = 0
       const p = this.pose[i]
       p.scale = p.size * (this.kinds[this.kind[i]].stride && p.role !== ROLE.WALKER ? foot : walker).value
     }
@@ -457,24 +470,29 @@ export class Troops {
   /** Hand the graphics card those this camera sees. `even` forces the coarse shapes, for shadows. */
   arrange(frustum, eye, even = -1) {
     if (!this.is) return
-    const counts = this.kinds.map((k) => k.meshes.map(() => 0)), shaded = even < 0
+    const counts = this.kinds.map((k) => k.meshes.map(() => 0)), shaded = even < 0, { slope } = this
     if (shaded) this.shades.begin()
     for (let i = 0; i < this.count; i++) {
       const p = this.pose[i], at = this.kind[i], kind = this.kinds[at]
+      if (shaded) this.seen[i] = 0
       if (p.body) continue
       this.ball.center.set(p.x, p.y + kind.radius * 0.5, p.z)
       this.ball.radius = kind.radius * p.scale
       if (!frustum.intersectsSphere(this.ball)) continue
       const far = eye ? eye.distanceTo(this.ball.center) : 0
+      if (shaded) this.seen[i] = 1
       if (shaded) { const [long, wide, tall, dark] = this.outline(p), s = p.scale; if (dark > 0) this.shades.add(p.x, p.z, p.heading, long * s, wide * s, tall * s, dark) }
-      const level = Math.min(even >= 0 ? even : detail(far, kind.radius), 2)
+      // The crudest have no weapons: they are for shadows, and for graphics cards that need them.
+      const level = Math.min(even >= 0 ? even : detail(far, kind.radius), even >= 0 || quality.lean > 1 ? kind.meshes.length - 1 : 2)
       const a = kind.meshes[level].geometry.attributes, n = counts[at][level]++ * 4
-      a.i0.array.set([p.x, p.y, p.z, p.heading], n)
-      a.i1.array.set([p.aim, p.pitch, p.phase, p.go], n)
-      a.i2.array.set([p.low, p.kick, p.fallen, p.lot], n)
-      a.i3.array.set([this.slope[i * 2] + (p.rock ?? 0), this.slope[i * 2 + 1] + (p.roll ?? 0), p.burnt, p.scale], n)
-      a.i4.array.set([p.look, p.nod, p.left, p.right], n)
-      a.i5.array.set([p.flat, p.steer], n / 2)
+      // One by one: lists made anew for each of thousands would keep the garbage collector busy.
+      const i0 = a.i0.array, i1 = a.i1.array, i2 = a.i2.array, i3 = a.i3.array, i4 = a.i4.array, i5 = a.i5.array
+      i0[n] = p.x; i0[n + 1] = p.y; i0[n + 2] = p.z; i0[n + 3] = p.heading
+      i1[n] = p.aim; i1[n + 1] = p.pitch; i1[n + 2] = p.phase; i1[n + 3] = p.go
+      i2[n] = p.low; i2[n + 1] = p.kick; i2[n + 2] = p.fallen; i2[n + 3] = p.lot
+      i3[n] = slope[i * 2] + p.rock; i3[n + 1] = slope[i * 2 + 1] + p.roll; i3[n + 2] = p.burnt; i3[n + 3] = p.scale
+      i4[n] = p.look; i4[n + 1] = p.nod; i4[n + 2] = p.left; i4[n + 3] = p.right
+      i5[n / 2] = p.flat; i5[n / 2 + 1] = p.steer
     }
     this.bodies.fallen.arrange(frustum, eye, even, shaded ? this.shades : null, this.bodies.moving)
     if (shaded) this.shades.end()

@@ -17,7 +17,7 @@ page.on('pageerror', (e) => complain(e.message))
 // Notes from Direct3D's compiler (X3595 and the like) are not faults.
 page.on('console', (m) => ['error', 'warning'].includes(m.type()) && !/warning X\d+/.test(m.text()) && complain(m.text()))
 const opened = Date.now()
-await page.goto(`http://localhost:${process.env.PORT ?? 5291}/`)
+await page.goto(`http://localhost:${process.env.PORT ?? 5291}/?quality=${process.env.QUALITY ?? 'high'}`)
 try {
   await page.waitForFunction(() => window.measured?.ready, null, { timeout: 30000 })
   const loaded = Date.now() - opened

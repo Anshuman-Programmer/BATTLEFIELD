@@ -7,6 +7,7 @@ import { Frame, MIDDLE } from './frame.js'
 import { shared } from './look.js'
 import { Grass, Nature } from './nature.js'
 import { Planes } from './planes.js'
+import { guess, Keeper, LEVELS, quality, ratioFor, RUNGS, use } from './quality.js'
 import { paving } from './paving.js'
 import { Scars } from './scars.js'
 import { Shots } from './shots.js'
@@ -42,7 +43,20 @@ const FILMING = new URLSearchParams(location.search).has('film')
 const renderer = new WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false })
 renderer.autoClear = false
 renderer.info.autoReset = false
-if (!renderer.getContext().getExtension('OES_texture_float_linear')) $('progress').textContent = 'This graphics card cannot show the field (no filtering of float textures).'
+const gl = renderer.getContext()
+
+// --- How much to draw: see src/quality.js. `/?quality=low` holds one level, a film always has everything. ---
+const card = gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info')?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER) ?? ''
+const KEPT = 'drawing-rung'
+const kept = () => { try { return localStorage.getItem(KEPT) } catch { return null } }
+const asked = FILMING ? 'high' : new URLSearchParams(location.search).get('quality')
+const fixedRung = asked in LEVELS ? RUNGS.findIndex(([name]) => name === asked) : -1
+const guessed = guess({ card: String(card), touch: matchMedia('(hover: none) and (pointer: coarse)').matches, memory: navigator.deviceMemory, cores: navigator.hardwareConcurrency })
+/** What the last visit came to, if there was one. */
+const settled = kept() === null ? NaN : +kept()
+const keeper = new Keeper(fixedRung >= 0 ? fixedRung : RUNGS[settled] ? settled : guessed)
+use(keeper.rung)
+document.addEventListener('visibilitychange', () => keeper.forget())
 
 const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' })
 const { plan } = await new Promise((resolve, reject) => {
@@ -52,12 +66,13 @@ const { plan } = await new Promise((resolve, reject) => {
 })
 
 const frame = new Frame(renderer)
-const scars = new Scars(renderer)
+// This one keeps its size: what is drawn into it cannot be drawn again.
+const scars = new Scars(renderer, Math.min([6144, 6144, 4096, 4096, 3072, 3072, 2048, 2048][Math.max(keeper.rung, guessed)], renderer.capabilities.maxTextureSize))
 scars.draw(plan.tracks)
 const world = new Scene()
 world.matrixWorldAutoUpdate = false
 shared.paving.value = paving(plan.roads)
-const terrain = new Terrain(plan.cells)
+const terrain = new Terrain(plan.cells, !!gl.getExtension('OES_texture_float_linear'))
 const heightAt = (x, z) => terrain.heightAt(x, z)
 const works = makeWorks(plan, terrain)
 const nature = new Nature(terrain)
@@ -84,15 +99,17 @@ const view = new View(canvas, heightAt)
 view.go(PLACES.battle, true)
 
 /** Shadow maps to draw again: the whole field, and the part near the camera. */
-let farStale = true, nearStale = true
+let farStale = true, nearStale = true, farDrawn = -9
 const arrange = (even) => (camera) => {
-  terrain.arrange(camera, even)
+  // No finer than what the map can show.
+  const texel = shared.shadowTexels.value[even === 3 ? 'x' : 'y'], coarse = even === 3 ? 9 : (texel < 0.045 ? 0 : texel < 0.12 ? 1 : 2) + (quality.lean > 2 ? 1 : 0)
+  terrain.arrange(camera, Math.min(Math.max(coarse, 1), 3))
   const f = frustumOf(camera)
-  for (const s of scatters) s.arrange(f, null, even === 3 ? 9 : 0)
+  for (const s of scatters) s.arrange(f, null, coarse)
   // The wide map is seldom drawn, so nobody who moves may leave a shadow in it.
   if (even === 3) for (const m of troops.meshes) m.visible = false
   planes.show(even !== 3)
-  if (even !== 3) troops.arrange(f, null, view.now.far < 45 ? 1 : view.now.far < 100 ? 2 : 3)
+  if (even !== 3) troops.arrange(f, null, Math.min((view.now.far < 45 ? 1 : view.now.far < 100 ? 2 : 3) + (quality.lean > 2 ? 1 : 0), 3))
 }
 
 function take({ boxes, events, stats, buildings, props, tracks, units, shots: fired, score, planes: flying }) {
@@ -107,7 +124,7 @@ function take({ boxes, events, stats, buildings, props, tracks, units, shots: fi
     if (s.kind < 3 && s.end) blasts.strike(s, now)
   }
   tally(score)
-  if (boxes.length) { terrain.update(renderer, boxes); nearStale = true }
+  if (boxes.length) terrain.update(renderer, boxes)
   if (tracks) scars.draw(tracks)
   for (const e of events) {
     if (e.kind === 0) { blasts.shell(e, now); troops.blast(e.x, e.y, e.z, e.size); shots.sparks(e.x, e.y + 0.4, e.z, e.wet < 0 ? 22 : 8, 9 + e.size * 3, now) }
@@ -365,6 +382,25 @@ function tally(s) {
   balance(s.humans, s.robots)
 }
 
+/** Everything that follows src/quality.js, apart from what looks there for itself. */
+function refine() {
+  frame.refine()
+  shared.shadowTaps.value = quality.taps
+  const more = gl.getExtension('EXT_texture_filter_anisotropic')
+  if (more) for (const texture of [shared.detail.value, shared.ground.value, shared.scars.value]) {
+    const handle = renderer.properties.get(texture).__webglTexture
+    if (!handle) { texture.anisotropy = quality.sharp; continue }
+    renderer.state.bindTexture(gl.TEXTURE_2D, handle)
+    gl.texParameterf(gl.TEXTURE_2D, more.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(quality.sharp, renderer.capabilities.getMaxAnisotropy()))
+    renderer.state.unbindTexture()
+  }
+  farStale = nearStale = true
+  measured.quality = `${quality.name} ${quality.scale}`
+}
+/** For the checks: one of the levels from now on, or numbers of one's own. */
+window.setQuality = (name, own) => { keeper.held = -Infinity; keeper.wait = Infinity; use(RUNGS.findIndex(([n]) => n === name)); Object.assign(quality, own); refine() }
+refine()
+
 // --- The loop ---
 let beat = 0, drawn = 0
 const began = performance.now()
@@ -372,13 +408,18 @@ let last = performance.now(), told = 0
 const sum = (list) => list.reduce((a, b) => a + b, 0)
 function draw(now) {
   const dt = Math.min((now - last) / 1000, 0.1)
+  if (measured.ready && fixedRung < 0 && !document.hidden && keeper.tell(now - last)) {
+    use(keeper.rung)
+    refine()
+    try { localStorage.setItem(KEPT, keeper.rung) } catch { /* Then the next visit finds out again. */ }
+  }
   measured.frames.push(now - last)
   if (measured.frames.length > 300) measured.frames.shift()
   last = now
   const t0 = performance.now()
   shared.time.value += dt
-  // Finer than the screen itself, so that soldiers and fences keep their shape from far away.
-  const ratio = film?.ratio ?? Math.min(Math.max(devicePixelRatio, 1.35), 1.5)
+  // Finer than the screen itself where the graphics card allows it, so that soldiers and fences keep their shape from far away.
+  const ratio = film?.ratio ?? ratioFor(canvas.clientWidth, canvas.clientHeight, devicePixelRatio)
   const width = Math.round(canvas.clientWidth * ratio), height = Math.round(canvas.clientHeight * ratio)
   if (canvas.width !== width || canvas.height !== height) renderer.setSize(width, height, false)
   frame.resize(width, height)
@@ -391,11 +432,13 @@ function draw(now) {
   burn(shared.time.value)
   // Everybody moves, so near shadows are drawn every time from close by and now and then from afar.
   beat++
-  if (view.now.far < 170 || beat % 8 === 0) nearStale = true
+  if (beat % (view.now.far < 170 ? quality.every : 6 + quality.every * 2) === 0) nearStale = true
   const { camera, now: at } = view
+  shared.plain.value = quality.plain && at.far > 300 ? 2 : quality.plain
   renderer.info.reset()
 
-  if (frame.aim(frame.far, MIDDLE, 800) || farStale) { frame.drawShadow(frame.far, world, arrange(3)); farStale = false }
+  // The wide map is large, and under fire houses come down one after the other.
+  if (frame.aim(frame.far, MIDDLE, 800) || (farStale && Math.abs(shared.time.value - farDrawn) > 1.5)) { frame.drawShadow(frame.far, world, arrange(3)); farStale = false; farDrawn = shared.time.value }
   // The close shadow map covers what is near, in steps, so that it is rarely drawn again.
   const radius = 26 * Math.pow(1.6, Math.max(Math.ceil(Math.log(at.far / 42) / Math.log(1.6)), 0))
   view.focus ??= MIDDLE.clone()
@@ -433,8 +476,9 @@ window.shell = shell
 window.view = view
 /** For the checks: who the camera follows. */
 window.followed = () => (escort >= 0 ? 'bomber' : watched)
-/** For the checks: both armies and their dead. */
+/** For the checks: both armies and their dead, and everything there is to draw. */
 window.troops = troops
+Object.assign(window, { world, frame })
 /** A robot on dry land with others round it, for the pictures. */
 window.near = () => troops.pose.filter((p) => p.army === 1 && !p.dead && p.role === 0 && p.x > 662 && p.x < 992).map((p) => [troops.pose.filter((q) => q.army === 1 && !q.dead && Math.hypot(q.x - p.x, q.z - p.z) < 9).length, p]).sort((a, b) => b[0] - a[0])[0][1]
 /** For the pictures: with and without the shadows under them. */

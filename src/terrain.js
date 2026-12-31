@@ -1,10 +1,11 @@
 // The ground: one shader for mud, grass, roads, craters and water, on a mesh that gets finer near the camera.
 import {
-  BufferAttribute, BufferGeometry, DataTexture, FloatType, InstancedBufferAttribute, InstancedBufferGeometry, LinearFilter, LinearMipmapLinearFilter,
+  BufferAttribute, BufferGeometry, DataTexture, DataUtils, FloatType, HalfFloatType, InstancedBufferAttribute, InstancedBufferGeometry, LinearFilter, LinearMipmapLinearFilter,
   Mesh, RGBAFormat, RGFormat, ShaderMaterial, UnsignedByteType, Vector3, Box3, Frustum, Matrix4, DynamicDrawUsage,
 } from 'three'
 import { COLS, ROWS, WIDE, DEEP } from './field.js'
 import { COMMON, LIGHT, shared } from './look.js'
+import { quality } from './quality.js'
 
 const CHUNK = 32
 const NX = WIDE / CHUNK
@@ -100,6 +101,7 @@ const fragmentShader = /* glsl */ `
   ${LIGHT}
   ${HEIGHT}
   varying vec3 world;
+  uniform float plain;
   // The slope of a layer of detail, by differences.
   vec2 slopeOf(vec2 uv, float e, int channel) {
     return vec2(
@@ -147,12 +149,14 @@ const fragmentShader = /* glsl */ `
 
     // Shape of the land.
     float e = max(0.5, px);
-    vec2 slope;
+    vec2 slope, w1 = vec2(0.0), w2 = w1, w3 = w1, w4 = w1;
     if (off > 0.0) {
       slope = vec2(levelsAt(p + vec2(4.0, 0.0)).r - levelsAt(p - vec2(4.0, 0.0)).r, levelsAt(p + vec2(0.0, 4.0)).r - levelsAt(p - vec2(0.0, 4.0)).r) / 8.0;
     } else {
-      slope = vec2(texture2D(levels, uv + vec2(e, 0.0) / FIELD).r - texture2D(levels, uv - vec2(e, 0.0) / FIELD).r,
-                   texture2D(levels, uv + vec2(0.0, e) / FIELD).r - texture2D(levels, uv - vec2(0.0, e) / FIELD).r) / (2.0 * e);
+      // Heights are whole floats, slow to read on weak graphics cards: what is read here serves for the water beside it too.
+      w1 = textureLod(levels, uv + vec2(e, 0.0) / FIELD, 0.0).rg; w2 = textureLod(levels, uv - vec2(e, 0.0) / FIELD, 0.0).rg;
+      w3 = textureLod(levels, uv + vec2(0.0, e) / FIELD, 0.0).rg; w4 = textureLod(levels, uv - vec2(0.0, e) / FIELD, 0.0).rg;
+      slope = vec2(w1.r - w2.r, w3.r - w4.r) / (2.0 * e);
     }
     float steep = length(slope);
 
@@ -175,8 +179,10 @@ const fragmentShader = /* glsl */ `
     cover *= 1.0 - slabs;
     float soak = smoothstep(0.34, 0.86, wet + (b.a - 0.5) * 0.5 * mid + (a.a - 0.5) * 0.5 - (clod - 0.5) * 0.45);
     // The ground beside water is dark with it.
-    vec2 o1 = vec2(0.75, 0.2) / FIELD, o2 = vec2(-0.2, 0.75) / FIELD;
-    vec2 w1 = texture2D(levels, uv + o1).rg, w2 = texture2D(levels, uv - o1).rg, w3 = texture2D(levels, uv + o2).rg, w4 = texture2D(levels, uv - o2).rg;
+    if (plain < 0.5) {
+      vec2 o1 = vec2(0.75, 0.2) / FIELD, o2 = vec2(-0.2, 0.75) / FIELD;
+      w1 = textureLod(levels, uv + o1, 0.0).rg; w2 = textureLod(levels, uv - o1, 0.0).rg; w3 = textureLod(levels, uv + o2, 0.0).rg; w4 = textureLod(levels, uv - o2, 0.0).rg;
+    }
     float rim = smoothstep(0.0, 0.10, max(max(w1.g - w1.r, w2.g - w2.r), max(w3.g - w3.r, w4.g - w4.r))) * inside;
     soak = max(soak, rim);
     vec3 earth = mix(c_mud, c_wetMud, soak);
@@ -223,21 +229,27 @@ const fragmentShader = /* glsl */ `
 
     // Bumps.
     vec2 bump = slopeOf(p / 11.3, 0.008, 0) * 1.5 * mid * (1.0 - cover) * (1.0 + damage);
-    bump += slopeOf(p.yx / 2.9 + 0.31, 0.010, 0).yx * 1.35 * mid * (1.0 - cover * 0.7);
-    bump += slopeOf(p / 0.83 + 0.17, 0.012, 0) * 0.65 * near * (1.0 - cover * 0.5);
-    bump += slopeOf(p.yx / 2.9 + 0.31, 0.010, 1).yx * 1.3 * mid * cover;
-    // Broad relief that still catches the low sun from a kilometre away.
-    bump += slopeOf(p / 11.3, 0.012, 1) * 1.5 * high * cover;
+    // From high up this is too small to be seen.
+    if (plain < 1.5) bump += slopeOf(p.yx / 2.9 + 0.31, 0.010, 0).yx * 1.35 * mid * (1.0 - cover * 0.7);
+    if (plain < 0.5) {
+      bump += slopeOf(p / 0.83 + 0.17, 0.012, 0) * 0.65 * near * (1.0 - cover * 0.5);
+      bump += slopeOf(p.yx / 2.9 + 0.31, 0.010, 1).yx * 1.3 * mid * cover;
+      // Broad relief that still catches the low sun from a kilometre away.
+      bump += slopeOf(p / 11.3, 0.012, 1) * 1.5 * high * cover;
+    }
     bump += slopeOf(p.yx / 31.0 + 0.53, 0.008, 0).yx * 1.6 * high * (1.0 - cover * 0.45);
     bump *= 1.0 - 0.8 * slabs * (1.0 - dirt);
-    vec2 texel = vec2(1.6 / 6144.0);
-    bump -= vec2(texture2D(scars, uv + vec2(texel.x, 0.0)).a - texture2D(scars, uv - vec2(texel.x, 0.0)).a,
-                 texture2D(scars, uv + vec2(0.0, texel.y)).a - texture2D(scars, uv - vec2(0.0, texel.y)).a) * 0.5 * inside * mid * (1.0 - 0.85 * slabs);
+    if (plain < 0.5) {
+      vec2 texel = 1.6 / vec2(textureSize(scars, 0));
+      bump -= vec2(texture2D(scars, uv + vec2(texel.x, 0.0)).a - texture2D(scars, uv - vec2(texel.x, 0.0)).a,
+                   texture2D(scars, uv + vec2(0.0, texel.y)).a - texture2D(scars, uv - vec2(0.0, texel.y)).a) * 0.5 * inside * mid * (1.0 - 0.85 * slabs);
+    }
     vec3 n = normalize(vec3(-slope.x - bump.x, 1.0, -slope.y - bump.y));
 
     // Earth low in a narrow place sees little sky.
-    float open = (texture2D(levels, uv + vec2(2.2, 0.6) / FIELD).r + texture2D(levels, uv - vec2(2.2, 0.6) / FIELD).r
-                + texture2D(levels, uv + vec2(-0.6, 2.2) / FIELD).r + texture2D(levels, uv - vec2(-0.6, 2.2) / FIELD).r) * 0.25 - l.r;
+    float open = (textureLod(levels, uv + vec2(2.2, 0.6) / FIELD, 0.0).r + textureLod(levels, uv - vec2(2.2, 0.6) / FIELD, 0.0).r) * 0.5;
+    if (plain < 0.5) open = open * 0.5 + (textureLod(levels, uv + vec2(-0.6, 2.2) / FIELD, 0.0).r + textureLod(levels, uv - vec2(-0.6, 2.2) / FIELD, 0.0).r) * 0.25;
+    open -= l.r;
     float hollow = 1.0 - 0.6 * smoothstep(0.05, 1.5, open) * inside;
 
     float sun = sunlight(world, vec3(0.0, 1.0, 0.0));
@@ -276,9 +288,14 @@ const fragmentShader = /* glsl */ `
 
 const depthShader = { uniforms: shared, vertexShader, fragmentShader: 'void main() {}', colorWrite: false }
 
+const halves = (floats) => Uint16Array.from(floats, DataUtils.toHalfFloat)
+
 export class Terrain {
-  constructor(cells) {
-    this.levels = new DataTexture(cells.levels, COLS, ROWS, RGFormat, FloatType)
+  /** `fine`: whether the graphics card can filter whole floats. Many phones cannot; half ones are good to a centimetre or two. */
+  constructor(cells, fine = true) {
+    this.heights = cells.levels
+    this.fine = fine
+    this.levels = new DataTexture(fine ? cells.levels : halves(cells.levels), COLS, ROWS, RGFormat, fine ? FloatType : HalfFloatType)
     this.ground = new DataTexture(cells.ground, COLS, ROWS, RGBAFormat, UnsignedByteType)
     this.levels.minFilter = this.levels.magFilter = LinearFilter
     this.ground.magFilter = LinearFilter
@@ -311,14 +328,14 @@ export class Terrain {
   heightAt(x, z) {
     const u = Math.min(Math.max(x * 2 - 0.5, 0), COLS - 1.001), v = Math.min(Math.max(z * 2 - 0.5, 0), ROWS - 1.001)
     const i = Math.floor(u), j = Math.floor(v), fu = u - i, fv = v - j
-    const h = this.levels.image.data, at = (j * COLS + i) * 2, s = COLS * 2
+    const h = this.heights, at = (j * COLS + i) * 2, s = COLS * 2
     return (h[at] * (1 - fu) + h[at + 2] * fu) * (1 - fv) + (h[at + s] * (1 - fu) + h[at + s + 2] * fu) * fv
   }
 
   /** Depth of the water at a point, in metres, and how much of it is road, 0 to 1. */
   groundAt(x, z) {
     const i = Math.min(Math.max(Math.floor(x * 2), 0), COLS - 1), j = Math.min(Math.max(Math.floor(z * 2), 0), ROWS - 1), at = j * COLS + i
-    return { deep: this.levels.image.data[at * 2 + 1] - this.levels.image.data[at * 2], road: Math.min(this.ground.image.data[at * 4 + 3] / 120, 1) }
+    return { deep: this.heights[at * 2 + 1] - this.heights[at * 2], road: Math.min(this.ground.image.data[at * 4 + 3] / 120, 1) }
   }
 
   /** Grass at a point, 0 to 1. */
@@ -333,7 +350,7 @@ export class Terrain {
     for (const b of boxes) {
       for (let j = 0; j < b.deep; j++) {
         const to = (b.z + j) * COLS + b.x, from = j * b.wide
-        this.levels.image.data.set(b.levels.subarray(from * 2, (from + b.wide) * 2), to * 2)
+        this.heights.set(b.levels.subarray(from * 2, (from + b.wide) * 2), to * 2)
         this.ground.image.data.set(b.ground.subarray(from * 4, (from + b.wide) * 4), to * 4)
       }
       const put = (texture, format, type, data) => {
@@ -345,7 +362,7 @@ export class Terrain {
         gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
         gl.texSubImage2D(gl.TEXTURE_2D, 0, b.x, b.z, b.wide, b.deep, format, type, data)
       }
-      put(this.levels, gl.RG, gl.FLOAT, b.levels)
+      put(this.levels, gl.RG, this.fine ? gl.FLOAT : gl.HALF_FLOAT, this.fine ? b.levels : halves(b.levels))
       put(this.ground, gl.RGBA, gl.UNSIGNED_BYTE, b.ground)
     }
     if (boxes.length) {
@@ -364,7 +381,7 @@ export class Terrain {
     const counts = LEVELS.map(() => 0)
     this.boxes.forEach((box, i) => {
       if (!this.frustum.intersectsBox(box)) return
-      const far = even < 0 ? box.distanceToPoint(camera.position) : 0
+      const far = even < 0 ? box.distanceToPoint(camera.position) * quality.ground : 0
       const level = even < 0 ? LEVELS.findIndex(({ to }) => far < to) : even
       this.meshes[level].geometry.attributes.chunk.setXY(counts[level]++, box.min.x, box.min.z)
     })

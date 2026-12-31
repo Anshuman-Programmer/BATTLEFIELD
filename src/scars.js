@@ -7,13 +7,11 @@ import {
 import { DEEP, WIDE } from './field.js'
 import { shared } from './look.js'
 
-const WIDTH = 6144
-const HEIGHT = 6144
-
 export class Scars {
-  constructor(renderer) {
+  /** `size`: pixels along each side. */
+  constructor(renderer, size) {
     this.renderer = renderer
-    this.target = new WebGLRenderTarget(WIDTH, HEIGHT, { depthBuffer: false, generateMipmaps: true, minFilter: LinearMipmapLinearFilter, magFilter: LinearFilter, anisotropy: 8 })
+    this.target = new WebGLRenderTarget(size, size, { depthBuffer: false, generateMipmaps: true, minFilter: LinearMipmapLinearFilter, magFilter: LinearFilter, anisotropy: 8 })
     shared.scars.value = this.target.texture
     this.drawn = 0
     this.camera = new OrthographicCamera(-1, 1, 1, -1, 0, 1)
