@@ -1,0 +1,1366 @@
+/// The two armies. Humans hold the western trenches and the town; robots come from the east in waves.
+namespace battlefield
+
+pub const HUMANS: u32 = 0
+pub const ROBOTS: u32 = 1
+
+/// What somebody does in the army.
+pub const RIFLE: u32 = 0
+pub const MACHINE_GUN: u32 = 1
+/// Carries a launcher against tanks.
+pub const ROCKET: u32 = 2
+/// An engineer, or a repair robot: frees stuck tanks.
+pub const SAPPER: u32 = 3
+pub const ARMOUR: u32 = 4
+/// A howitzer in a gun pit.
+pub const CANNON: u32 = 5
+/// A tall two-legged robot with a pair of automatic cannon.
+pub const WALKER: u32 = 6
+/// Drives up and down the roads behind the lines with supplies.
+pub const TRUCK: u32 = 7
+/// The same with a machine gun: a jeep, or the robots' six-wheeled scout.
+pub const JEEP: u32 = 8
+
+pub const HOLD: u32 = 0
+pub const MARCH: u32 = 1
+pub const JUMP: u32 = 2
+pub const DEAD: u32 = 3
+pub const DIG: u32 = 4
+
+pub const NOBODY: u32 = 4_294_967_295
+priv const DT: f32 = 0.05
+/// Seconds from one wave of robots to the next.
+pub const WAVE: f32 = 26.0
+/// How many each army has on the field, and how many more, so that about that many stand while others lie dead.
+pub const STRENGTH: u32 = 3200
+pub const SPARE: u32 = 220
+
+@derive(Copy)
+pub struct Unit {
+    pub army: u32
+    pub role: u32
+    pub m: Mover
+    pub y: f32
+    pub heading: f32
+    /// Where the weapon points: heading, and upwards.
+    pub aim: f32
+    pub pitch: f32
+    pub state: u32
+    /// Seconds in this state.
+    pub since: f32
+    pub health: f32
+    pub reload: f32
+    /// Rounds left in this burst.
+    pub burst: u32
+    pub target: u32
+    /// Where it belongs: a bay of a trench, a window, a gun pit.
+    pub hx: f32
+    pub hy: f32
+    pub hz: f32
+    pub facing: f32
+    /// The building it fires from, or NOBODY.
+    pub house: u32
+    /// Metres walked, for the legs and the tracks.
+    pub walked: f32
+    /// 1 just after a shot, then falling.
+    pub kick: f32
+    /// 0 upright to 1 ducked.
+    pub low: f32
+    /// Seconds until it sets off or comes back.
+    pub wait: f32
+    /// Goes over the top now and then. Robots: comes with the waves instead of holding a trench.
+    pub bold: bool
+    /// Belongs to a company that waits behind the lines.
+    pub reserve: bool
+    /// On its way from the edge of the map to its place, and the building it is to hold there, or NOBODY.
+    pub coming: bool
+    pub post: u32
+    /// How many more are in the house and take over the window when this one falls.
+    pub mates: u32
+    /// Has got through all three lines and walks on until it leaves the map.
+    pub through: bool
+    /// Seconds without getting anywhere, and the side to try next.
+    pub held: f32
+    pub veer: f32
+    /// Fires to keep heads down, at somebody it cannot quite see.
+    pub blind: bool
+    /// Vehicles: the bends of the road they keep to, first and last, where on it they are, and which way they go.
+    pub road_from: u32
+    pub road_to: u32
+    pub along: f32
+    pub way: f32
+    /// The speed at which the last thing that hit it would throw it.
+    pub px: f32
+    pub py: f32
+    pub pz: f32
+}
+
+/// A shell on its way.
+@derive(Copy)
+pub struct Shell {
+    pub x: f32
+    pub z: f32
+    pub r: f32
+    pub due: f32
+    /// Whom it was aimed at, and how much a direct hit hurts.
+    pub target: u32
+    pub punch: f32
+    /// How much of its harm houses take.
+    pub toll: f32
+    /// Metres above the ground where it goes off: more than 0 against a wall.
+    pub up: f32
+}
+
+/// Something fired, for the renderer.
+@derive(Copy)
+pub struct Shot {
+    /// 0 a human bullet, 1 a robot's, 2 automatic cannon, 3 tank gun, 4 howitzer, 5 rocket, 6 a falling bomb.
+    pub kind: u32
+    pub x0: f32
+    pub y0: f32
+    pub z0: f32
+    pub x1: f32
+    pub y1: f32
+    pub z1: f32
+    /// Seconds on its way.
+    pub time: f32
+    /// What stops it: 0 nothing or somebody, 1 the ground, 2 a wall.
+    pub end: u32
+}
+
+/// Who stands in which square of four metres, so that nobody walks through anybody.
+pub struct Crowd {
+    pub head: Vec<u32>
+    pub next: Vec<u32>
+}
+
+pub fn Unit.big(u: Unit) -> bool { u.role == ARMOUR || u.role == WALKER || u.wheeled() }
+pub fn Unit.wheeled(u: Unit) -> bool { u.role == TRUCK || u.role == JEEP }
+fn Unit.armed(u: Unit) -> bool { u.role != SAPPER && u.role != TRUCK }
+pub fn Unit.fixed(u: Unit) -> bool { u.role == CANNON || u.house != NOBODY }
+priv fn full_health(army: u32, role: u32) -> f32 {
+    if role == ARMOUR { 34.0 } else if role == WALKER { 20.0 } else if role == CANNON { 12.0 } else if role == TRUCK { 9.0 } else if role == JEEP { 7.0 } else if army == ROBOTS { 2.0 } else { 1.0 }
+}
+priv fn mover_of(role: u32) -> u32 { if role == ARMOUR || role == TRUCK || role == JEEP { TANK } else if role == SAPPER { ENGINEER } else { SOLDIER } }
+/// How far its weapon carries on the plain.
+priv fn range_of(role: u32) -> f32 {
+    match role {
+        MACHINE_GUN | JEEP => 215.0
+        ROCKET => 130.0
+        ARMOUR => 250.0
+        CANNON => 460.0
+        WALKER => 200.0
+        SAPPER => 60.0
+        _ => 185.0
+    }
+}
+/// Height of the eyes and the weapon.
+priv fn eyes(role: u32) -> f32 { if role == ARMOUR { 2.1 } else if role == WALKER { 3.0 } else if role == CANNON { 1.4 } else if role == JEEP || role == TRUCK { 1.9 } else { 1.5 } }
+
+/// The surface feet and tracks stand on: the ground, or the deck of a bridge.
+pub fn Land.footing(l: Land, x: f32, z: f32) -> f32 {
+    if l.kind[cell_of(x, z)] != BRIDGE { return l.at(x, z) }
+    let i = bridge_near(z)
+    let b = bridge_at(i)
+    let (s, c) = std.f32.sin_cos(b.angle)
+    let u = (x - b.x) * c + (z - b.z) * s
+    if !is_stone(i) { b.deck } else { b.deck + 0.75 * std.f32.cos(u / b.half * 1.45) - 0.12 }
+}
+
+priv fn recruit(l: Land, army: u32, role: u32, x: f32, z: f32) -> Unit {
+    let heading: f32 = if army == HUMANS { 0.0 } else { 3.14159 }
+    let y = l.footing(x, z)
+    Unit {
+        army, role, m: Mover { kind: mover_of(role), x, z, sink: 0.0, stuck: false, trail: 0.0 }
+        y, heading, aim: heading, pitch: 0.0, state: HOLD, since: 0.0, health: full_health(army, role), reload: 1.0, burst: 0
+        target: NOBODY, hx: x, hy: y, hz: z, facing: heading, house: NOBODY, walked: 0.0, kick: 0.0, low: 0.0, wait: 0.0, bold: false, reserve: false, coming: false, post: NOBODY, mates: 0, through: false, held: 0.0, veer: 1.0, blind: false, road_from: 0, road_to: 0, along: 0.0, way: 1.0, px: 0.0, py: 0.0, pz: 0.0
+    }
+}
+
+/// Bring both armies onto the field.
+pub fn Field.deploy(mut f: Field, seed: u32) {
+    let rng = std.rand.seeded(seed.to_u64() + 9001)
+    f.units.clear()
+    f.shells.clear()
+    f.flows.clear()
+    f.flows.push(Flow.new(f.land, SOLDIER, true))
+    f.flows.push(Flow.new(f.land, TANK, true))
+    f.flows.push(Flow.new(f.land, SOLDIER, false))
+    f.flows.push(Flow.new(f.land, TANK, false))
+    // The trenches: every few metres somebody at the parapet, on the side of the enemy.
+    let count: u32 = 0
+    for line in f.trenches.lines {
+        if line.kind > RESERVE { continue }
+        for k in line.first..line.first + line.count - 1 {
+            let a = f.trenches.points[k]
+            let b = f.trenches.points[k + 1]
+            let army: u32 = if a.x < strip_x(a.z) { HUMANS } else { ROBOTS }
+            let gap: f32 = if army == HUMANS { if line.kind == FRONT { 2.6 } else if line.kind == SUPPORT { 4.6 } else { 7.0 } } else { 9.0 }
+            let long = std.f32.hypot(b.x - a.x, b.z - a.z)
+            let n = std.f32.to_u32(long / gap + rng.range_f32(0.0, 0.9))
+            for i in 0..n {
+                let t = (i.to_f32() + rng.range_f32(0.25, 0.75)) / n.to_f32()
+                let ahead: f32 = if army == HUMANS { 0.5 } else { -0.5 }
+                let role: u32 = if count % 9 == 4 { MACHINE_GUN } else if count % 14 == 6 { ROCKET } else { RIFLE }
+                let u = recruit(f.land, army, role, std.f32.lerp(a.x, b.x, t) + ahead, std.f32.lerp(a.z, b.z, t))
+                u.bold = army == HUMANS && role == RIFLE && rng.below(4) == 0
+                u.reload = rng.range_f32(0.2, 3.0)
+                f.units.push(u)
+                count += 1
+            }
+        }
+    }
+    // Windows and flat roofs of the town.
+    for i in 0..f.town.buildings.len().to_u32() {
+        let b = f.town.buildings[i]
+        if b.kind >= FARMHOUSE || b.x > river_x(b.z) || b.x < strip_x(b.z) - strip_half(b.z) || b.stage > NO_WALLS { continue }
+        let posts = f.town.posts(i)
+        let made: u32 = 0
+        for p in posts {
+            if p.roof && f.town.wings[b.first_wing].roof != FLAT { continue }
+            // Only windows that look towards the robots are worth holding.
+            if std.f32.cos(p.angle) < 0.25 || made >= 5 || rng.below(5) == 0 { continue }
+            let u = recruit(f.land, HUMANS, if made % 4 == 1 { MACHINE_GUN } else { RIFLE }, p.x, p.z)
+            u.house = i
+            u.mates = MATES
+            // The sill is at the height of the chest.
+            u.y = if p.roof { p.y } else { p.y - 1.0 }
+            u.hy = u.y
+            u.facing = p.angle
+            u.heading = p.angle
+            u.aim = p.angle
+            u.reload = rng.range_f32(0.2, 3.0)
+            f.units.push(u)
+            made += 1
+        }
+    }
+    for p in f.props {
+        if p.kind != GUN_PIT { continue }
+        let army: u32 = if p.angle > 1.0 { ROBOTS } else { HUMANS }
+        let gun = recruit(f.land, army, CANNON, p.x, p.z)
+        gun.reload = rng.range_f32(1.0, 12.0)
+        gun.pitch = 0.6
+        f.units.push(gun)
+        // The crew: only the human guns need one.
+        if army == ROBOTS { continue }
+        for side in 0..2u32 {
+            let off: f32 = if side == 0 { 1.3 } else { -1.3 }
+            let hand = recruit(f.land, army, SAPPER, p.x - 1.0, p.z + off)
+            hand.facing = if side == 0 { -1.2 } else { 1.2 }
+            hand.heading = hand.facing
+            hand.house = NOBODY
+            f.units.push(hand)
+        }
+    }
+    // Tanks: the humans' stand behind their second line, the robots' roll in from the east.
+    for i in 0..44u32 {
+        let z = TIP + i.to_f32() * (DEEP - TIP * 2.0) / 44.0 + rng.range_f32(-4.0, 4.0)
+        let spot = f.clear_spot(front_x(-1.0, 1, z) - 9.0 - (i % 4).to_f32() * 17.0, z)
+        let u = recruit(f.land, HUMANS, ARMOUR, spot.x, spot.z)
+        u.bold = i % 2 == 0
+        u.wait = rng.range_f32(0.0, 30.0)
+        f.units.push(u)
+    }
+    for i in 0..58u32 {
+        // Near and far ones in turn, from one edge of the field to the other.
+        let z = TIP + i.to_f32() * (DEEP - TIP * 2.0) / 58.0 + rng.range_f32(-3.0, 3.0)
+        let near = i % 4 == 0
+        let spot = f.clear_spot(if near { strip_x(z) + 55.0 } else { front_x(1.0, 2, z) + rng.range_f32(8.0, 120.0) }, z)
+        let u = recruit(f.land, ROBOTS, ARMOUR, spot.x, spot.z)
+        u.wait = if near { 0.0 } else { rng.range_f32(0.0, 150.0) }
+        u.bold = true
+        u.state = MARCH
+        f.units.push(u)
+    }
+    for i in 0..52u32 {
+        let z = TIP + i.to_f32() * (DEEP - TIP * 2.0) / 52.0 + rng.range_f32(-3.0, 3.0)
+        let spot = f.clear_spot(front_x(-1.0, 1, z) - 12.0, z)
+        f.units.push(recruit(f.land, HUMANS, SAPPER, spot.x, spot.z))
+    }
+    f.motor_pool(mut rng)
+    let have: [u32; 2] = [0, 0]
+    for u in f.units { have[u.army.to_u64()] += 1 }
+    let full = STRENGTH + SPARE
+    // Humans in the streets, in the ruins, and in shell holes in front of the wire.
+    for i in 0..620u32 {
+        if have[0] >= full { break }
+        let streets = i % 9 < 5
+        let z = if !streets { rng.range_f32(28.0, DEEP - 28.0) } else if i % 7 == 1 { SOUTH + rng.range_f32(-112.0, 10.0) } else if i % 7 == 2 { SOUTH + rng.range_f32(505.0, 625.0) } else if i % 7 == 3 { SOUTH + rng.range_f32(-340.0, -240.0) } else if i % 7 == 4 { SOUTH + rng.range_f32(762.0, 860.0) } else { SOUTH + rng.range_f32(92.0, 304.0) }
+        let x = if streets { rng.range_f32(strip_x(z) - strip_half(z) + 4.0, std.f32.min(river_x(z) - std.f32.max(river_half(z), 0.0) - 14.0, strip_x(z) + 6.0)) } else { front_x(-1.0, 0, z) + rng.range_f32(3.0, 34.0) }
+        let c = cell_of(x, z)
+        if f.land.kind[c] == BUILDING || f.land.kind[c] == STREAM || f.land.water[c] > 0.5 { continue }
+        let u = recruit(f.land, HUMANS, if i % 9 == 2 { MACHINE_GUN } else if i % 16 == 5 { ROCKET } else { RIFLE }, x, z)
+        u.reload = rng.range_f32(0.2, 3.0)
+        f.units.push(u)
+        have[0] += 1
+    }
+    // The first wave is already out in the mud when the visitor arrives.
+    for i in 0..VANGUARD {
+        let z = 26.0 + (i * 157 % VANGUARD).to_f32() / VANGUARD.to_f32() * (DEEP - 52.0) + rng.range_f32(-2.0, 2.0)
+        let spot = f.clear_spot(strip_x(z) + rng.range_f32(-6.0, 1.0) * (0.0 - strip_half(z) * 0.14), z)
+        let u = recruit(f.land, ROBOTS, robot_role(i), spot.x, spot.z)
+        let home = f.slot(ROBOTS, i, mut rng)
+        u.hx = home.x
+        u.hz = home.z
+        u.bold = true
+        u.reserve = true
+        u.state = MARCH
+        u.reload = rng.range_f32(0.2, 3.0)
+        f.units.push(u)
+        have[1] += 1
+    }
+    // Everybody else stands in companies behind the lines until it is their turn.
+    for army in 0..2u32 {
+        let i: u32 = 0
+        while have[army.to_u64()] < full {
+            let spot = f.slot(army, i + (if army == ROBOTS { VANGUARD } else { 0 }), mut rng)
+            let role = if army == ROBOTS { robot_role(i) } else if i % 12 == 5 { MACHINE_GUN } else if i % 18 == 7 { ROCKET } else { RIFLE }
+            let u = recruit(f.land, army, role, spot.x, spot.z)
+            u.bold = true
+            u.reserve = true
+            // Companies of robots set off at a run too, when it is their turn.
+            u.coming = army == ROBOTS
+            u.wait = f.turn_of(u)
+            u.reload = rng.range_f32(0.2, 3.0)
+            f.units.push(u)
+            have[army.to_u64()] += 1
+            i += 1
+        }
+    }
+    f.gather()
+}
+
+priv fn robot_role(i: u32) -> u32 { if i % 31 == 0 { WALKER } else if i % 11 == 3 { MACHINE_GUN } else if i % 19 == 5 { ROCKET } else if i % 61 == 7 { SAPPER } else { RIFLE } }
+
+/// Near its northern and southern ends the round field is too narrow for tanks and companies.
+priv const TIP: f32 = 52.0
+
+/// Robots of the first wave, already between the lines when the visitor arrives.
+priv const VANGUARD: u32 = 860
+
+/// How many more hold a window in turn, out of sight in the house.
+priv const MATES: u32 = 5
+
+/// Men or robots in one company.
+priv const COMPANY: u32 = 40
+
+/// The place of number `i` in the companies behind the lines: robots stand in ranks, humans less so.
+priv fn Field.slot(f: Field, army: u32, i: u32, mut rng: std.rand.Rng) -> Point {
+    let company = i / COMPANY
+    let k = i % COMPANY
+    let side: f32 = if army == HUMANS { -1.0 } else { 1.0 }
+    // Spread over the whole width of the field, and from the last trench back to the edge.
+    let z = TIP + 10.0 + lattice(company.to_i32() * 5 + 1, army.to_i32(), 311) * 14.0 + (company * 7 % 41).to_f32() * 34.0
+    let front = front_x(side, 2, z) + side * 14.0
+    let edge = if army == HUMANS { rim_x(z) + 16.0 } else { WIDE - rim_x(z) - 16.0 }
+    // Most stand nearer to the front than to the edge.
+    let deep = std.f32.pow(lattice(company.to_i32(), army.to_i32() + 9, 313), 1.35) * 0.72
+    let x = std.f32.lerp(front, edge, deep)
+    let gap: f32 = if army == ROBOTS { 2.3 } else { 2.0 }
+    let loose: f32 = if army == ROBOTS { 0.12 } else { 0.8 }
+    let px = x + side * (k / 10).to_f32() * gap * 1.3 + rng.range_f32(0.0 - loose, loose)
+    let pz = z + ((k % 10).to_f32() - 4.5) * gap + rng.range_f32(0.0 - loose, loose)
+    f.clear_spot(px, pz)
+}
+
+/// Seconds until the company of `u` sets off: with the next wave or the one after it.
+priv fn Field.turn_of(f: Field, u: Unit) -> f32 {
+    let clock = f.tick.to_f32() * DT
+    let next = WAVE - (clock - std.f32.floor(clock / WAVE) * WAVE)
+    let company = std.f32.to_i32(u.hx / 24.0) * 3 + std.f32.to_i32(u.hz / 27.5) * 7
+    next + std.f32.floor(lattice(company, 3, 317) * 1.999) * WAVE + lattice(std.f32.to_i32(u.hx * 3.0), std.f32.to_i32(u.hz * 3.0), 319) * 4.0
+}
+
+/// The nearest place to this one where a tank could stand.
+priv fn Field.clear_spot(f: Field, wish_x: f32, wish_z: f32) -> Point {
+    let from = pull_in(wish_x, wish_z, 3.0)
+    let x = from.x
+    let z = from.z
+    for k in 0..40u32 {
+        let (s, c) = std.f32.sin_cos(k.to_f32() * 2.4)
+        let px = x + c * k.to_f32() * 0.7
+        let pz = z + s * k.to_f32() * 0.7
+        if f.land.open_to(TANK, px, pz) && f.land.kind[cell_of(px, pz)] != TRENCH { return Point { x: px, z: pz } }
+    }
+    Point { x, z }
+}
+
+priv fn Field.gather(mut f: Field) {
+    for i in 0..f.crowd.head.len() { f.crowd.head[i] = NOBODY }
+    while f.crowd.next.len() < f.units.len() { f.crowd.next.push(NOBODY) }
+    for i in 0..f.units.len() {
+        let u = f.units[i]
+        if u.house != NOBODY || (u.state == DEAD && !u.big()) { continue }
+        let c = crowd_cell(u.m.x, u.m.z)
+        f.crowd.next[i] = f.crowd.head[c]
+        f.crowd.head[c] = i.to_u32()
+    }
+    for i in 0..f.ranks.head.len() { f.ranks.head[i] = NOBODY }
+    while f.ranks.next.len() < f.units.len() { f.ranks.next.push(NOBODY) }
+    f.tanks.clear()
+    for i in 0..f.units.len() {
+        let u = f.units[i]
+        if u.role == ARMOUR { f.tanks.push(i.to_u32()) }
+        if u.state == DEAD { continue }
+        let c = rank_cell(u.army, rank_x(u.m.x), rank_z(u.m.z))
+        f.ranks.next[i] = f.ranks.head[c]
+        f.ranks.head[c] = i.to_u32()
+    }
+}
+
+/// The squares of sixteen metres across and down, for one army, and of four metres for the crowd.
+priv const RANKS_WIDE: i32 = 96
+priv const RANKS_DEEP: i32 = 96
+pub const RANK_SQUARES: u64 = 18_432
+priv const CROWD_WIDE: u32 = W / 8
+pub const CROWD_SQUARES: u64 = 147_456
+
+priv fn rank_x(x: f32) -> i32 { std.f32.to_i32(std.f32.clamp(x / 16.0, 0.0, (RANKS_WIDE - 1).to_f32())) }
+priv fn rank_z(z: f32) -> i32 { std.f32.to_i32(std.f32.clamp(z / 16.0, 0.0, (RANKS_DEEP - 1).to_f32())) }
+priv fn rank_cell(army: u32, i: i32, j: i32) -> u64 { ((army.to_i32() * RANKS_DEEP + j) * RANKS_WIDE + i).to_u64() }
+
+priv fn crowd_cell(x: f32, z: f32) -> u64 {
+    let i = std.f32.to_u32(std.f32.clamp(x * 0.25, 0.0, (CROWD_WIDE - 1).to_f32()))
+    let j = std.f32.to_u32(std.f32.clamp(z * 0.25, 0.0, (H / 8 - 1).to_f32()))
+    (j * CROWD_WIDE + i).to_u64()
+}
+
+/// A push away from everybody who is too close.
+priv fn Field.push_of(f: Field, me: u64, u: Unit) -> (f32, f32) {
+    let dx: f32 = 0.0
+    let dz: f32 = 0.0
+    // Robots keep well apart, so that one shell does not get them all. In a trench there is no room for that.
+    let loose: f32 = if u.army == ROBOTS && u.state == MARCH { 2.0 } else { 1.0 }
+    let own: f32 = if u.role == ARMOUR { 4.4 } else if u.role == WALKER { 1.6 * loose } else { 0.8 * loose }
+    for b in 0..3u32 {
+        for a in 0..3u32 {
+            let k = f.crowd.head[crowd_cell(u.m.x + a.to_f32() * 4.0 - 4.0, u.m.z + b.to_f32() * 4.0 - 4.0)]
+            while k != NOBODY {
+                let o = f.units[k]
+                if k.to_u64() != me {
+                    let room = own + (if o.role == ARMOUR || o.role == CANNON { 3.4f32 } else if o.wheeled() { 2.4f32 } else if o.role == WALKER { 1.6f32 } else { 0.8f32 })
+                    let x = u.m.x - o.m.x
+                    let z = u.m.z - o.m.z
+                    let d = std.f32.hypot(x, z)
+                    // A tank does not make way for a man.
+                    if d < room && d > 0.01 && !(u.role == ARMOUR && !o.big()) {
+                        let push = (room - d) / room / d * 1.8
+                        dx += x * push
+                        dz += z * push
+                    }
+                }
+                k = f.crowd.next[k]
+            }
+        }
+    }
+    (dx, dz)
+}
+
+/// The shortest way from one heading to another, from -pi to pi.
+pub fn turn_to(from: f32, to: f32) -> f32 {
+    let (s, c) = std.f32.sin_cos(to - from)
+    std.f32.atan2(s, c)
+}
+
+pub fn Land.walled(l: Land, x: f32, z: f32) -> bool { l.kind[cell_of(x, z)] == BUILDING }
+
+/// Go in a direction for one tick, round whatever stands in the way.
+priv fn Field.walk(mut f: Field, me: u64, mut u: Unit, dx: f32, dz: f32, pace: f32) {
+    let (px, pz) = f.push_of(me, u)
+    let wish = std.f32.atan2(dz + pz, dx + px)
+    let look: f32 = if u.role == ARMOUR { 4.2 } else { 1.3 }
+    let best = wish
+    for k in 0..9u32 {
+        let off = (k + 1) / 2
+        let try = wish + off.to_f32() * 0.42 * (if k % 2 == 0 { u.veer } else { 0.0 - u.veer })
+        let (s, c) = std.f32.sin_cos(try)
+        if f.land.open_to(u.m.kind, u.m.x + c * look, u.m.z + s * look) && f.land.open_to(u.m.kind, u.m.x + c * look * 0.5, u.m.z + s * look * 0.5) {
+            best = try
+            break
+        }
+    }
+    let turn = turn_to(u.heading, best)
+    let most: f32 = if u.role == ARMOUR { 0.9 * DT } else if u.role == WALKER { 2.4 * DT } else { 7.0 * DT }
+    u.heading += std.f32.clamp(turn, 0.0 - most, most)
+    // Tracks cannot go sideways: a tank slows down until it points the right way.
+    let straight = std.f32.max(std.f32.cos(turn), if u.role == ARMOUR { 0.0 } else { 0.35 })
+    let (s, c) = std.f32.sin_cos(u.heading)
+    let was_x = u.m.x
+    let was_z = u.m.z
+    let far = f.land.advance(mut f.tracks, mut u.m, c, s, DT * pace * straight)
+    // Feelers can miss the corner of a house; its walls cannot.
+    if f.land.walled(u.m.x, u.m.z) && !f.land.walled(was_x, was_z) {
+        u.m.x = was_x
+        u.m.z = was_z
+        far = 0.0
+    }
+    u.walked += far
+    if far < 0.004 && pace > 0.1 && !u.m.stuck { u.held += DT } else { u.held = std.f32.max(u.held - DT * 2.0, 0.0) }
+    if u.held > 1.2 {
+        // Try the other side; a tank backs off first.
+        u.veer = 0.0 - u.veer
+        u.held = 0.0
+        u.heading += u.veer * 0.9
+        let (bs, bc) = std.f32.sin_cos(u.heading)
+        if f.land.open_to(u.m.kind, u.m.x - bc, u.m.z - bs) && f.land.open_to(u.m.kind, u.m.x - bc * 0.8, u.m.z - bs * 0.8) {
+            u.m.x -= bc * 0.8
+            u.m.z -= bs * 0.8
+        }
+    }
+}
+
+/// Follow a straight shot until the ground or a house stops it. Answers how much of the way it gets, 1 for all of it,
+/// and what stopped it, as in `Shot.end`. `own` and `other` are houses that do not count: the walls of a window
+/// somebody stands at. The first and last metres of ground do not count either: one sees over one's own parapet.
+pub fn Field.trace(f: Field, ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32, own: u32, other: u32, spare: f32) -> (f32, u32) {
+    let far = std.f32.max(std.f32.hypot(bx - ax, bz - az), 0.1)
+    let t: f32 = 0.8
+    while t < far {
+        let k = t / far
+        let x = std.f32.lerp(ax, bx, k)
+        let y = std.f32.lerp(ay, by, k)
+        let z = std.f32.lerp(az, bz, k)
+        if x < 1.0 || z < 1.0 || x > WIDE - 1.0 || z > DEEP - 1.0 { return (1.0, 0) }
+        if f.land.kind[cell_of(x, z)] == BUILDING {
+            let home = f.homes[plot(x, z)].to_u32()
+            if home != NO_HOME.to_u32() && home != own && home != other && f.town.top(home.to_u64(), x, z) > y { return (std.f32.max(t - 0.5, 0.0) / far, 2) }
+            t += 0.5
+            continue
+        }
+        if t > 4.0 && t < far - spare && f.land.at(x, z) > y { return (k, 1) }
+        // Small steps: the corner of a house is thin.
+        t += 0.4
+    }
+    (1.0, 0)
+}
+
+/// How little `o` is worth a shot from `u`: the lowest is best, below 0 cannot be fired at.
+priv fn Field.worth(f: Field, u: Unit, i: u32, range: f32) -> f32 {
+    let o = f.units[i]
+    if o.army == u.army || o.state == DEAD { return -1.0 }
+    let dx = o.m.x - u.m.x
+    let dz = o.m.z - u.m.z
+    let d = std.f32.hypot(dx, dz)
+    if d > range { return -1.0 }
+    if u.role == CANNON && (d < 80.0 || std.f32.abs(o.m.x - strip_x(o.m.z)) > strip_half(o.m.z) + 12.0) { return -1.0 }
+    if u.house != NOBODY && std.f32.abs(turn_to(u.facing, std.f32.atan2(dz, dx))) > 1.15 { return -1.0 }
+    // Bullets do nothing to a tank; rockets and tank guns are saved for big targets.
+    if o.role == ARMOUR && (u.role == RIFLE || u.role == MACHINE_GUN || u.role == JEEP || u.role == SAPPER) { return -1.0 }
+    let worth: f32 = if (u.role == ROCKET || u.role == ARMOUR) && o.big() { 0.35 } else if u.role == ROCKET { 3.0 } else { 1.0 }
+    let mix = lattice(i.to_i32(), f.tick.to_i32(), 77)
+    d * worth * (0.6 + 0.8 * mix) * (1.4 - 0.4 * f.land.exposure(o.m.x, o.m.z)) * (if u.role == CANNON { 0.2 + 2.0 * mix } else { 1.0 })
+}
+
+/// Choose whom to fire at: near, visible, and worth this weapon.
+priv fn Field.choose(mut f: Field, mut u: Unit) -> u32 {
+    u.blind = false
+    let range = range_of(u.role) * f.land.reach(u.m.x, u.m.z)
+    let worst: f32 = 1_000_000.0
+    // The three best so far.
+    let score: [f32; 3] = [worst, worst, worst]
+    let who: [u32; 3] = [NOBODY, NOBODY, NOBODY]
+    if u.role == CANNON {
+        // A battery fires at whatever is reported: some of those out in the open.
+        let n = f.units.len()
+        for _ in 0..90u32 {
+            let i = f.rng.below(n).to_u32()
+            let s = f.worth(u, i, range)
+            if s >= 0.0 && s < score[0] {
+                score[0] = s
+                who[0] = i
+            }
+        }
+        return who[0]
+    }
+    // Look in wider and wider rings of squares until nobody further out can be a better target.
+    let ci = rank_x(u.m.x)
+    let cj = rank_z(u.m.z)
+    let rings = std.f32.to_i32(range / 16.0) + 1
+    let least: f32 = if u.role == ROCKET || u.role == ARMOUR { 0.21 } else { 0.6 }
+    for r in 0..=rings {
+        if (r - 1).to_f32() * 16.0 * least > score[2] { break }
+        for j in std.num.max(cj - r, 0)..=std.num.min(cj + r, RANKS_DEEP - 1) {
+            let edge = j == cj - r || j == cj + r
+            let i = ci - r
+            while i <= ci + r {
+                if i >= 0 && i < RANKS_WIDE {
+                    let k = f.ranks.head[rank_cell(1 - u.army, i, j)]
+                    while k != NOBODY {
+                        let s = f.worth(u, k, range)
+                        if s >= 0.0 && s < score[2] {
+                            let at: u64 = if s < score[0] { 0 } else if s < score[1] { 1 } else { 2 }
+                            if at < 2 {
+                                score[2] = score[1]
+                                who[2] = who[1]
+                            }
+                            if at < 1 {
+                                score[1] = score[0]
+                                who[1] = who[0]
+                            }
+                            score[at] = s
+                            who[at] = k
+                        }
+                        k = f.ranks.next[k]
+                    }
+                }
+                i += if edge || r == 0 { 1 } else { 2 * r }
+            }
+        }
+    }
+    for at in 0..3u64 {
+        if who[at] == NOBODY { return NOBODY }
+        let o = f.units[who[at]]
+        let (way, _) = f.trace(u.m.x, u.y + eyes(u.role), u.m.z, o.m.x, o.y + eyes(o.role) * 0.8, o.m.z, u.house, o.house, 3.0)
+        if way >= 1.0 { return who[at] }
+    }
+    // Nobody in plain sight: those with bullets to spare fire at the enemy's parapet all the same.
+    if u.role == RIFLE || u.role == MACHINE_GUN || u.role == WALKER || u.role == JEEP {
+        // But not into a wall or a bank right in front of them.
+        let o = f.units[who[0]]
+        let far = std.f32.hypot(o.m.x - u.m.x, o.m.z - u.m.z)
+        let (way, _) = f.trace(u.m.x, u.y + eyes(u.role), u.m.z, o.m.x, o.y + eyes(o.role), o.m.z, u.house, NOBODY, 3.0)
+        if way * far > 45.0 {
+            u.blind = true
+            return who[0]
+        }
+    }
+    NOBODY
+}
+
+/// Fire once at `o`.
+priv fn Field.fire(mut f: Field, mut u: Unit, at: u32) {
+    let o = f.units[at]
+    let dx = o.m.x - u.m.x
+    let dz = o.m.z - u.m.z
+    let d = std.f32.max(std.f32.hypot(dx, dz), 0.5)
+    let range = range_of(u.role) * f.land.reach(u.m.x, u.m.z)
+    let (s, c) = std.f32.sin_cos(u.aim)
+    let long: f32 = if u.role == ARMOUR { 4.6 } else if u.role == WALKER { 1.8 } else if u.role == CANNON { 2.6 } else { 1.2 }
+    // Lying down, the muzzle is close to the ground.
+    let y = u.y + eyes(u.role) - 1.2 * std.f32.clamp(u.low - 1.0, 0.0, 1.0)
+    let x0 = u.m.x + c * long
+    let z0 = u.m.z + s * long
+    u.kick = 1.0
+    if u.role == ARMOUR || u.role == CANNON || u.role == ROCKET {
+        let wide: f32 = if u.role == CANNON { 9.0 } else if u.role == ROCKET { 0.8 + d * 0.018 } else { 0.8 + d * 0.014 }
+        let ox = f.rng.range_f32(0.0 - wide, wide)
+        let oz = f.rng.range_f32(0.0 - wide, wide)
+        let there = pull_in(o.m.x + ox, o.m.z + oz, 2.0)
+        let x = there.x
+        let z = there.z
+        let time = if u.role == CANNON { 1.4 + d / 160.0 } else if u.role == ROCKET { d / 65.0 } else { d / 260.0 }
+        let r = if u.role == CANNON { f.rng.range_f32(1.9, 3.2) } else if u.role == ROCKET { 0.9 } else { 1.35 }
+        let toll: f32 = 0.07
+        let end: u32 = 1
+        let high: f32 = 0.0
+        let y1 = f.land.at(x, z) + 0.4
+        if u.role != CANNON {
+            // It flies flat, and goes off against the first wall in its way.
+            let (way, what) = f.trace(x0, y, z0, x, y1, z, u.house, NOBODY, 3.0)
+            if what != 0 {
+                x = std.f32.lerp(x0, x, way)
+                z = std.f32.lerp(z0, z, way)
+                y1 = std.f32.lerp(y, y1, way)
+                time *= way
+                end = what
+                if what == 2 {
+                    high = std.f32.max(y1 - f.land.at(x, z), 0.3)
+                    toll = 0.3
+                }
+            }
+        }
+        f.shells.push(Shell { x, z, r, due: time, target: at, punch: if u.role == CANNON { 14.0 } else { 12.0 }, toll, up: high })
+        let kind: u32 = if u.role == CANNON { 4 } else if u.role == ROCKET { 5 } else { 3 }
+        let up: f32 = if u.role == CANNON { 1.0 } else { 0.0 }
+        f.shots.push(Shot { kind, x0, y0: y + up, z0, x1: x, y1, z1: z, time, end })
+        return
+    }
+    let skill: f32 = if u.role == WALKER { 0.55 } else if u.role == MACHINE_GUN || u.role == JEEP { 0.22 } else if u.army == ROBOTS { 0.3 } else { 0.56 }
+    let odds = skill * f.land.exposure(o.m.x, o.m.z) * (1.0 - 0.6 * d / range) * (if o.role == WALKER { 1.6 } else { 1.0 }) * (if o.house != NOBODY { 0.7 } else { 1.0 }) * (if o.low > 1.5 { 0.5 } else { 1.0 })
+    let hit = !u.blind && f.rng.range_f32(0.0, 1.0) < odds
+    let miss: f32 = if hit { 0.0 } else { 0.5 + d * 0.02 }
+    let mx = f.rng.range_f32(0.0 - miss, miss)
+    let my = f.rng.range_f32(0.0 - miss, miss) * 0.5
+    let mz = f.rng.range_f32(0.0 - miss, miss)
+    // A bullet that misses flies on until something stops it.
+    let on: f32 = if hit { 1.0 } else { 1.5 }
+    let kind: u32 = if u.role == WALKER { 2 } else { u.army }
+    let y0 = y - 0.1
+    let x1 = x0 + (o.m.x + mx - x0) * on
+    let y1 = y0 + (o.y + eyes(o.role) * 0.75 + my - y0) * on
+    let z1 = z0 + (o.m.z + mz - z0) * on
+    let (way, end) = f.trace(x0, y0, z0, x1, y1, z1, u.house, if hit { o.house } else { NOBODY }, if hit { 3.0 } else { 0.0 })
+    let px = std.f32.lerp(x0, x1, way)
+    let py = std.f32.lerp(y0, y1, way)
+    let pz = std.f32.lerp(z0, z1, way)
+    f.shots.push(Shot { kind, x0, y0, z0, x1: px, y1: py, z1: pz, time: d * on * way / 420.0, end })
+    if end == 2 {
+        // Bullets knock out windows and plaster, and in the end walls, but it takes shells to bring a house down.
+        // It stopped just outside the wall: which house is that?
+        let home = f.homes[plot(px + (x1 - x0) / (d * on) * 0.9, pz + (z1 - z0) / (d * on) * 0.9)].to_u64()
+        if home < f.town.buildings.len() {
+            let b = f.town.buildings[home]
+            if b.stage < NO_WALLS || b.health > 0.34 * b.strength { f.batter(home, if u.role == WALKER { 0.5 } else { 0.12 }) }
+        }
+    }
+    if hit && end == 0 {
+        let hurt: f32 = if u.role == WALKER { 1.0 } else if o.role == WALKER { 0.5 } else if o.role == CANNON { 0.15 } else { 1.0 }
+        let shove: f32 = if u.role == WALKER { 5.0 } else { 2.2 }
+        f.shove(at, dx / d * shove, 0.8, dz / d * shove)
+        f.wound(at, hurt)
+    }
+}
+
+/// Remember which way somebody would be thrown.
+priv fn Field.shove(mut f: Field, who: u32, x: f32, y: f32, z: f32) {
+    let u = f.units[who]
+    if u.state == DEAD { return }
+    u.px = x
+    u.py = y
+    u.pz = z
+    f.units[who] = u
+}
+
+/// Take health from somebody, and count them when that was the last of it.
+pub fn Field.wound(mut f: Field, who: u32, hurt: f32) {
+    let u = f.units[who]
+    if u.state == DEAD { return }
+    u.health -= hurt
+    if u.health <= 0.0 {
+        u.health = 0.0
+        u.state = DEAD
+        u.since = 0.0
+        u.wait = if u.role == ARMOUR || u.wheeled() { 55.0 } else if u.role == CANNON { 70.0 } else { f.rng.range_f32(16.0, 30.0) }
+        f.lost[u.army] += 1
+        // 10 a tank or a gun burns, 11 a robot comes apart.
+        if u.big() || u.role == CANNON { f.events.push(Event { kind: 10, x: u.m.x, z: u.m.z, y: u.y + 1.0, size: if u.role == ARMOUR { 2.6 } else { 1.8 }, wet: 0.0 }) }
+        else if u.army == ROBOTS { f.events.push(Event { kind: 11, x: u.m.x, z: u.m.z, y: u.y + 1.2, size: 0.6, wet: 0.0 }) }
+    }
+    f.units[who] = u
+}
+
+/// What a shell does to those around it. A trench keeps most of it off.
+pub fn Field.blast(mut f: Field, x: f32, z: f32, r: f32) {
+    let wide = r * 2.7 + 1.0
+    // Nobody has moved further than this since they were last sorted into squares.
+    let reach = wide + 1.0
+    for army in 0..2u32 { for j in rank_z(z - reach)..=rank_z(z + reach) { for i in rank_x(x - reach)..=rank_x(x + reach) {
+        let k = f.ranks.head[rank_cell(army, i, j)]
+        while k != NOBODY {
+            let next = f.ranks.next[k]
+            f.blow(k, x, z, r, wide)
+            k = next
+        }
+    } } }
+}
+
+priv fn Field.blow(mut f: Field, i: u32, x: f32, z: f32, r: f32, wide: f32) {
+        let u = f.units[i]
+        let d = std.f32.hypot(u.m.x - x, u.m.z - z)
+        if d > wide || u.state == DEAD { return }
+        let cover: f32 = if d < r * 0.7 { 1.0 } else { 0.25 + 0.75 * f.land.exposure(u.m.x, u.m.z) }
+        let near = 1.0 - d / wide
+        // Off the ground and away from the middle of it.
+        let throw = std.f32.min((2.5 + r * 3.2) * (0.35 + near), 15.0) * (0.4 + 0.6 * cover)
+        let off = std.f32.max(d, 0.3)
+        f.shove(i, (u.m.x - x) / off * throw * 0.75, throw * 0.85, (u.m.z - z) / off * throw * 0.75)
+        f.wound(i, r * 4.0 * near * near * cover)
+}
+
+priv fn Field.land_shells(mut f: Field) {
+    let left: Vec<Shell> = []
+    for i in 0..f.shells.len() {
+        let s = f.shells[i]
+        s.due -= DT
+        if s.due > 0.0 {
+            left.push(s)
+            continue
+        }
+        if s.target.to_u64() < f.units.len() {
+            let o = f.units[s.target]
+            if std.f32.hypot(o.m.x - s.x, o.m.z - s.z) < 2.6 && o.big() { f.wound(s.target, s.punch) }
+        }
+        // The town must outlast the first waves.
+        f.strike(s.x, s.up, s.z, s.r, s.toll)
+    }
+    f.shells = left
+}
+
+/// Seconds from one group that comes onto the field to the next, in each stretch of the edge.
+priv const BEAT: f32 = 12.0
+/// How wide such a stretch is.
+priv const GATE: f32 = 56.0
+
+/// Is this the moment for those of this stretch to come? They come together, not one by one.
+priv fn Field.gate_opens(f: Field, u: Unit) -> bool {
+    let clock = f.tick.to_f32() * DT + lattice(std.f32.to_i32(u.hz / GATE), u.army.to_i32(), 331) * BEAT
+    clock - std.f32.floor(clock / BEAT) * BEAT < DT
+}
+
+/// A new one takes the place of the fallen. Nobody appears in the open: they come from beyond the edge of the map.
+priv fn Field.replace(mut f: Field, mut u: Unit) {
+    let deep = f.rng.range_f32(3.0, 16.0)
+    let z = std.f32.clamp((std.f32.floor(u.hz / GATE) + 0.5) * GATE + f.rng.range_f32(-9.0, 9.0), TIP, DEEP - TIP)
+    let spot = f.clear_spot(if u.army == HUMANS { rim_x(z) + deep } else { WIDE - rim_x(z) - deep }, z)
+    let fresh = recruit(f.land, u.army, u.role, spot.x, spot.z)
+    fresh.hx = u.hx
+    fresh.hy = u.hy
+    fresh.hz = u.hz
+    fresh.facing = u.facing
+    fresh.bold = u.bold
+    fresh.reserve = u.reserve
+    fresh.post = if u.house != NOBODY { u.house } else { u.post }
+    fresh.coming = true
+    // Everybody moves up by one: a man from the nearest trench goes to an empty window, the nearest of those who
+    // wait behind takes over his place in the line, and the new one fills the gap at the back.
+    if !u.reserve && u.role <= ROCKET {
+        if fresh.post != NOBODY {
+            let near = f.stand_in(fresh, false)
+            if near != NOBODY { f.move_up(near, mut fresh) }
+        }
+        let next = f.stand_in(fresh, true)
+        if next != NOBODY { f.move_up(next, mut fresh) }
+    }
+    if u.wheeled() {
+        fresh.road_from = u.road_from
+        fresh.road_to = u.road_to
+        f.way_in(mut fresh)
+    } else if fresh.army == ROBOTS && fresh.bold { fresh.state = MARCH }
+    u = fresh
+}
+
+/// The nearest to the post of `u` who can be spared: from a company that waits behind, or from a trench. Or NOBODY.
+priv fn Field.stand_in(f: Field, u: Unit, reserve: bool) -> u32 {
+    let best: f32 = if reserve { 170.0 } else { 130.0 }
+    let who: u32 = NOBODY
+    for j in rank_z(u.hz - 64.0)..=rank_z(u.hz + 64.0) { for i in rank_x(u.hx - best)..=rank_x(u.hx + best) {
+        let k = f.ranks.head[rank_cell(u.army, i, j)]
+        while k != NOBODY {
+            let o = f.units[k]
+            // Robots that wait for their wave are already counted as coming.
+            let idle = o.state == HOLD && o.house == NOBODY && (!o.coming || (o.army == ROBOTS && o.bold))
+            if idle && o.reserve == reserve && o.role <= ROCKET && std.f32.hypot(o.m.x - o.hx, o.m.z - o.hz) < 12.0 {
+                let d = std.f32.hypot(o.m.x - u.hx, o.m.z - u.hz)
+                if d < best && (reserve || f.land.kind[cell_of(o.hx, o.hz)] == TRENCH) {
+                    best = d
+                    who = k
+                }
+            }
+            k = f.ranks.next[k]
+        }
+    } }
+    who
+}
+
+/// `who` goes to the post that `u` was to have, and `u` gets the place he leaves.
+priv fn Field.move_up(mut f: Field, who: u32, mut u: Unit) {
+    let o = f.units[who]
+    let was = o
+    o.hx = u.hx
+    o.hy = u.hy
+    o.hz = u.hz
+    o.facing = u.facing
+    o.bold = u.bold
+    o.reserve = u.reserve
+    o.post = u.post
+    o.coming = true
+    o.since = 0.0
+    o.wait = 0.0
+    f.units[who] = o
+    u.hx = was.hx
+    u.hy = was.hy
+    u.hz = was.hz
+    u.facing = was.facing
+    u.bold = was.bold
+    u.reserve = was.reserve
+    u.post = NOBODY
+}
+
+/// Put a vehicle where its road comes onto the map; if it does not, give it a main road, for those all do.
+priv fn Field.way_in(mut f: Field, mut u: Unit) {
+    if f.from_edge(u) > 20.0 {
+        let main: Vec<u64> = []
+        for n in 0..f.roads.lines.len() { if f.roads.lines[n].kind == HIGHWAY { main.push(n) } }
+        let (from, to) = f.stretch(u.army, main[f.rng.below(main.len())])
+        u.road_from = from
+        u.road_to = to
+    }
+    let first = f.starts_first(u)
+    u.along = if first { u.road_from.to_f32() } else { u.road_to.to_f32() }
+    u.way = if first { 1.0 } else { -1.0 }
+    f.park(mut u)
+}
+
+/// Whether the first bend of its road is the one furthest from the enemy.
+priv fn Field.starts_first(f: Field, u: Unit) -> bool {
+    let a = f.roads.points[u.road_from].x
+    let b = f.roads.points[u.road_to].x
+    if u.army == HUMANS { a < b } else { a > b }
+}
+
+/// Metres from the rim to where its road begins.
+priv fn Field.from_edge(f: Field, u: Unit) -> f32 {
+    let p = f.roads.points[if f.starts_first(u) { u.road_from } else { u.road_to }]
+    to_rim(p.x, p.z)
+}
+
+/// The bends of road `n` that lie behind the lines of this army, first and last.
+priv fn Field.stretch(f: Field, army: u32, n: u64) -> (u32, u32) {
+    let line = f.roads.lines[n]
+    let from: u32 = NOBODY
+    let to: u32 = 0
+    for k in line.first..line.first + line.count {
+        let p = f.roads.points[k]
+        if to_rim(p.x, p.z) < 4.0 { continue }
+        if army == HUMANS && p.x > front_x(-1.0, 0, p.z) - 8.0 { continue }
+        if army == ROBOTS && p.x < front_x(1.0, 0, p.z) + 8.0 { continue }
+        from = std.num.min(from, k)
+        to = k
+    }
+    (from, to)
+}
+
+/// Is somebody of the same army close enough to see to this gun?
+priv fn Field.has_hands(f: Field, me: u64, u: Unit) -> bool {
+    for b in 0..5u32 {
+        for a in 0..5u32 {
+            let k = f.crowd.head[crowd_cell(u.m.x + a.to_f32() * 4.0 - 8.0, u.m.z + b.to_f32() * 4.0 - 8.0)]
+            while k != NOBODY {
+                let o = f.units[k]
+                if k.to_u64() != me && o.army == u.army && o.state != DEAD && !o.big() && o.role != CANNON { return true }
+                k = f.crowd.next[k]
+            }
+        }
+    }
+    false
+}
+
+/// On the way from the edge to its post: by the ways round the houses as long as it is far, then straight there.
+priv fn Field.come(mut f: Field, me: u64, mut u: Unit, hurry: f32) {
+    let hx = u.hx - u.m.x
+    let hz = u.hz - u.m.z
+    let home = std.f32.hypot(hx, hz)
+    if u.post != NOBODY && (home < 5.0 || (home < 16.0 && u.since > 240.0)) {
+        u.coming = false
+        if f.town.buildings[u.post].stage == COLLAPSED {
+            // Nothing is left of the house: hold what is there.
+            u.hx = u.m.x
+            u.hz = u.m.z
+        } else {
+            // In at the door and up the stairs.
+            u.house = u.post
+            u.mates = MATES
+            u.m.x = u.hx
+            u.m.z = u.hz
+            u.y = u.hy
+            u.heading = u.facing
+            u.aim = u.facing
+        }
+        u.post = NOBODY
+        return
+    }
+    if home < 2.5 {
+        u.coming = false
+        return
+    }
+    let left = if u.army == HUMANS { hx } else { 0.0 - hx }
+    let pace: f32 = (if u.role == ARMOUR { 0.6 } else { 0.9 }) * hurry
+    if left > 22.0 {
+        let (dx, dz) = f.flows[(if u.army == HUMANS { 2u64 } else { 0u64 }) + (if u.role == ARMOUR { 1u64 } else { 0u64 })].way(u.m.x, u.m.z)
+        let lane: f32 = if u.role == ARMOUR { 0.0 } else { std.f32.clamp(hz * 0.03, -0.7, 0.7) }
+        f.walk(me, mut u, dx, dz + lane, pace)
+    } else { f.walk(me, mut u, hx / home, hz / home, pace) }
+}
+
+/// How much faster than usual: at the double as long as they are far behind their own lines.
+priv fn Field.hurry_of(f: Field, u: Unit) -> f32 {
+    if !u.coming { return 1.0 }
+    let side: f32 = if u.army == HUMANS { -1.0 } else { 1.0 }
+    if side * (u.m.x - front_x(side, 2, u.m.z)) < 12.0 { return 1.0 }
+    // Machines do not get tired.
+    if u.role == ARMOUR { 1.4 } else if u.army == ROBOTS { 2.2 } else { 1.7 }
+}
+
+/// One tick in the life of one unit.
+priv fn Field.live(mut f: Field, me: u64, mut u: Unit) {
+    u.since += DT
+    u.kick = std.f32.max(u.kick - DT * (if u.role == RIFLE { 6.0 } else { 2.5 }), 0.0)
+    if u.state == DEAD {
+        u.wait -= DT
+        if u.house == NOBODY { u.y += (f.land.at(u.m.x, u.m.z) - u.y) * 0.2 }
+        if u.wait < 0.0 && !(u.house != NOBODY && f.town.buildings[u.house].stage == COLLAPSED) {
+            if u.role == CANNON {
+                // A gun stays where it is, and fires again once somebody has got to it.
+                if (f.tick + me.to_u32()) % 20 == 0 && f.has_hands(me, u) {
+                    let x = u.m.x
+                    let z = u.m.z
+                    let facing = u.facing
+                    u = recruit(f.land, u.army, CANNON, x, z)
+                    u.facing = facing
+                    u.pitch = 0.6
+                    u.reload = 8.0
+                }
+            } else if u.house != NOBODY && u.mates > 0 {
+                // The next one steps up to the window from inside. After the last, somebody has to walk there.
+                let house = u.house
+                let left = u.mates - 1
+                let next = recruit(f.land, u.army, u.role, u.hx, u.hz)
+                next.y = u.hy
+                next.hy = u.hy
+                next.facing = u.facing
+                next.heading = u.facing
+                next.aim = u.facing
+                next.house = house
+                next.mates = left
+                u = next
+            } else if u.wheeled() || f.gate_opens(u) { f.replace(mut u) }
+        }
+        return
+    }
+    if u.house != NOBODY && f.town.buildings[u.house].stage == COLLAPSED {
+        u.state = DEAD
+        u.since = 0.0
+        u.wait = 1.0
+        u.y = f.town.buildings[u.house].base
+        f.lost[u.army] += 1
+        return
+    }
+    // Look for somebody to fire at, not all in the same tick.
+    let beat: u32 = if u.role == CANNON { 40 } else { 18 }
+    if u.target != NOBODY && f.units[u.target].state == DEAD { u.target = NOBODY }
+    if (f.tick + me.to_u32()) % beat == 0 && u.armed() { u.target = f.choose(mut u) }
+    u.reload = std.f32.max(u.reload - DT, 0.0)
+    let aimed = false
+    if u.target != NOBODY && u.armed() {
+        let o = f.units[u.target]
+        let d = std.f32.hypot(o.m.x - u.m.x, o.m.z - u.m.z)
+        let turn = turn_to(u.aim, std.f32.atan2(o.m.z - u.m.z, o.m.x - u.m.x))
+        let most: f32 = if u.role == ARMOUR { 0.8 * DT } else if u.role == CANNON { 0.25 * DT } else { 5.0 * DT }
+        u.aim += std.f32.clamp(turn, 0.0 - most, most)
+        let up = if u.role == CANNON { 0.45 + d * 0.0009 } else { std.f32.atan2(o.y + eyes(o.role) * 0.8 - u.y - eyes(u.role), d) }
+        u.pitch += std.f32.clamp(up - u.pitch, 0.0 - DT, DT)
+        aimed = std.f32.abs(turn) < 0.09
+    } else if u.role != CANNON {
+        u.aim += turn_to(u.aim, u.heading) * 0.08
+        u.pitch *= 0.95
+    }
+    if aimed && u.reload <= 0.0 && u.state != JUMP {
+        f.fire(mut u, u.target)
+        if u.burst > 0 {
+            u.burst -= 1
+            u.reload = 0.1
+        } else {
+            let lot = f.rng.range_f32(0.8, 1.3)
+            let (rounds, pause): (u32, f32) = match u.role {
+                MACHINE_GUN => (6, 7.0)
+                WALKER => (4, 6.5)
+                JEEP => (4, 6.5)
+                ARMOUR => (0, 11.0)
+                CANNON => (0, 13.0)
+                ROCKET => (0, 14.0)
+                _ => if u.army == ROBOTS { (1, 6.5) } else { (0, 5.5) }
+            }
+            u.burst = rounds
+            // Those who only keep heads down are in no hurry.
+            u.reload = pause * lot * (if u.blind { 1.9 } else { 1.0 })
+        }
+    }
+    if u.fixed() {
+        u.low = u.low + ((if u.target == NOBODY || (u.reload > 0.9 && u.house != NOBODY) { 0.7f32 } else { 0.0f32 }) - u.low) * 0.15
+        return
+    }
+    if u.wheeled() {
+        f.drive(me, mut u)
+        return
+    }
+    if u.role == SAPPER && f.mend(me, mut u) { return }
+    if u.state == JUMP {
+        // Robots do not climb down into a trench: they leap it.
+        let (s, c) = std.f32.sin_cos(u.heading)
+        let nx = std.f32.clamp(u.m.x + c * 5.6 * DT, 1.0, WIDE - 1.0)
+        let nz = std.f32.clamp(u.m.z + s * 5.6 * DT, 1.0, DEEP - 1.0)
+        if !f.land.walled(nx, nz) && to_rim(nx, nz) > 1.0 {
+            u.m.x = nx
+            u.m.z = nz
+        }
+        u.low *= 0.8
+        let t = u.since / 0.75
+        u.y = std.f32.lerp(u.y, f.land.footing(u.m.x, u.m.z), std.f32.clamp(t, 0.0, 1.0) * 0.25) + std.f32.cos(t * 3.14159) * 0.17
+        if t >= 1.0 {
+            u.state = MARCH
+            u.since = 0.0
+        }
+        return
+    }
+    u.wait -= DT
+    if u.army == ROBOTS && u.bold && u.state == HOLD && u.wait <= 0.0 { u.state = MARCH }
+    let up: f32 = 0.0
+    let low: f32 = 0.0
+    if u.army == ROBOTS && u.state == MARCH {
+        if u.wait <= 0.0 {
+            let (dx, dz) = f.flows[if u.role == ARMOUR { 1u64 } else { 0u64 }].way(u.m.x, u.m.z)
+            // Tanks halt to fire. The rest fire as they come.
+            let halt = u.role == ARMOUR && u.target != NOBODY && u.reload < 1.2
+            // Some stop now and then and go down on one knee to aim.
+            let own = lattice(me.to_i32(), 7, 401)
+            let kneels = u.role != ARMOUR && u.role != WALKER && u.target != NOBODY && own < 0.4 && ((f.tick + me.to_u32() * 37) / 110) % 2 == 0
+            if kneels { low = 0.95 }
+            let pace: f32 = if halt || kneels { 0.0 } else if u.role == WALKER { 0.62 } else if u.role == ARMOUR { 0.6 } else if u.target != NOBODY { 0.5 } else { 0.8 }
+            let west: f32 = 0.0
+            if dx == 0.0 && dz == 0.0 {
+                // Through all three lines: this one has broken out. It goes on to the far edge, and joins a later wave.
+                if !u.through { f.broken += 1 }
+                u.through = true
+                if to_rim(u.m.x, u.m.z) < 8.0 {
+                    f.replace(mut u)
+                    return
+                }
+                west = -1.0
+            }
+            // Each keeps to its own strip of the field instead of all taking the best way.
+            let lane: f32 = if u.role == ARMOUR { 0.0 } else { std.f32.clamp((u.hz - u.m.z) * 0.03, -0.7, 0.7) }
+            let hurry = f.hurry_of(u)
+            if hurry == 1.0 { u.coming = false }
+            f.walk(me, mut u, dx + west, dz + lane, pace * hurry)
+            if u.role != ARMOUR {
+                let (s, c) = std.f32.sin_cos(u.heading)
+                let ahead = f.land.kind[cell_of(u.m.x + c * 0.9, u.m.z + s * 0.9)] == TRENCH
+                if ahead && f.land.kind[cell_of(u.m.x, u.m.z)] != TRENCH {
+                    u.state = JUMP
+                    u.since = 0.0
+                    return
+                }
+            }
+        }
+    } else {
+        // Hold a place; the bold ones go over the top and come back.
+        let clock = f.tick.to_f32() * DT + std.f32.floor(u.hz / 64.0) * 17.0 + (if u.role == ARMOUR { 20.0 } else { 0.0 })
+        // A company behind the lines has further to go, and stays out for longer.
+        let round: f32 = if u.reserve { 210.0 } else { 88.0 }
+        if u.reserve { clock += std.f32.floor(u.hx / 24.0) * 47.0 }
+        let part = clock - std.f32.floor(clock / round) * round
+        let out = u.army == HUMANS && u.bold && part > round * 0.55
+        let limit = strip_x(u.m.z) - (if u.role == ARMOUR { 46.0 } else { 26.0 }) + 14.0 * noise(u.hz / 3.0, 1.5, 5)
+        let hx = u.hx - u.m.x
+        let hz = u.hz - u.m.z
+        let home = std.f32.hypot(hx, hz)
+        let arrive: f32 = if u.role == ARMOUR { 3.0 } else { 0.35 }
+        if out && u.m.x < limit {
+            let (dx, dz) = f.flows[if u.role == ARMOUR { 3u64 } else { 2u64 }].way(u.m.x, u.m.z)
+            f.walk(me, mut u, dx, dz, if u.role == ARMOUR { if u.target != NOBODY && u.reload < 1.2 { 0.0 } else { 0.55 } } else { 0.95 })
+        } else if out { low = f.down(me) }
+        else if u.coming { f.come(me, mut u, f.hurry_of(u)) }
+        else if home > arrive { f.walk(me, mut u, hx / home, hz / home, if u.role == ARMOUR { 0.45 } else if home < 1.5 { 0.4 } else { 0.9 }) }
+        else {
+            u.heading += turn_to(u.heading, if u.target != NOBODY && u.role != ARMOUR { u.aim } else { u.facing }) * 0.1
+            if f.land.kind[cell_of(u.m.x, u.m.z)] == TRENCH {
+                // Up on the fire step to shoot, down behind the parapet to load.
+                low = if u.target == NOBODY { 0.5 } else if u.reload > 0.8 && u.reload < 4.0 { 0.45 } else { 0.0 }
+                up = 0.95
+            } else if u.role != ARMOUR && u.army == HUMANS && !u.reserve {
+                // In the open they kneel in whatever hole there is.
+                low = f.down(me)
+            }
+        }
+    }
+    // Just gone into a house: its floor is not the ground.
+    if u.house != NOBODY { return }
+    u.low += (low - u.low) * 0.14
+    let ground = f.land.footing(u.m.x, u.m.z) + up
+    let settle: f32 = if u.role == ARMOUR { 0.3 } else { 0.4 }
+    u.y += (ground - (if u.role == ARMOUR { u.m.sink * 0.5 } else { 0.0 }) - u.y) * settle
+}
+
+/// How somebody takes cover in the open: half of them lie flat (2), the rest kneel (up to 1).
+priv fn Field.down(f: Field, me: u64) -> f32 { if lattice(me.to_i32(), 3, 402) < 0.5 { 2.0 } else { 0.65 + 0.3 * lattice(me.to_i32(), 4, 403) } }
+
+/// Trucks and jeeps, spread along the roads behind their own lines.
+priv fn Field.motor_pool(mut f: Field, mut rng: std.rand.Rng) {
+    for army in 0..2u32 {
+        // Main roads and farm tracks behind this army's lines.
+        let main: Vec<u64> = []
+        let small: Vec<u64> = []
+        for n in 0..f.roads.lines.len() {
+            let line = f.roads.lines[n]
+            let own: u32 = 0
+            for k in line.first..line.first + line.count {
+                let p = f.roads.points[k]
+                if (if army == HUMANS { p.x < front_x(-1.0, 0, p.z) - 8.0 } else { p.x > front_x(1.0, 0, p.z) + 8.0 }) { own += 1 }
+            }
+            if own < 16 { continue }
+            if line.kind == HIGHWAY { main.push(n) }
+            if line.kind == LANE { small.push(n) }
+        }
+        for i in 0..48u32 {
+            let pick = (i / 2).to_u64()
+            let n = if i % 2 == 0 || small.is_empty() { main[pick % main.len()] } else { small[pick % small.len()] }
+            // The part of the road that lies on this side.
+            let (from, to) = f.stretch(army, n)
+            if from == NOBODY || to < from + 6 { continue }
+            let u = recruit(f.land, army, if i / 4 % 2 == i % 2 { TRUCK } else { JEEP }, 10.0, 10.0)
+            u.road_from = from
+            u.road_to = to
+            u.along = rng.range_f32(from.to_f32() + 1.0, to.to_f32() - 1.0)
+            u.way = if rng.below(2) == 0 { 1.0 } else { -1.0 }
+            u.reload = rng.range_f32(0.2, 3.0)
+            f.park(mut u)
+            f.units.push(u)
+        }
+    }
+}
+
+/// Where a vehicle at `along` should be: on the right-hand side of the road.
+priv fn Field.on_road(f: Field, u: Unit, along: f32, aside: f32) -> Point {
+    let k = std.num.min(std.num.max(std.f32.to_u32(std.f32.max(along, 0.0)), u.road_from), u.road_to - 1)
+    let t = std.f32.clamp(along - k.to_f32(), 0.0, 1.0)
+    let a = f.roads.points[k]
+    let b = f.roads.points[k + 1]
+    let long = std.f32.max(std.f32.hypot(b.x - a.x, b.z - a.z), 0.1)
+    let off = aside * u.way / long
+    Point { x: std.f32.lerp(a.x, b.x, t) - (b.z - a.z) * off, z: std.f32.lerp(a.z, b.z, t) + (b.x - a.x) * off }
+}
+
+priv fn Field.park(f: Field, mut u: Unit) {
+    let at = f.on_road(u, u.along, 1.75)
+    let next = f.on_road(u, u.along + u.way * 0.5, 1.75)
+    u.m.x = std.f32.clamp(at.x, 1.0, WIDE - 1.0)
+    u.m.z = std.f32.clamp(at.z, 1.0, DEEP - 1.0)
+    u.y = f.land.footing(u.m.x, u.m.z)
+    u.heading = std.f32.atan2(next.z - at.z, next.x - at.x)
+    u.aim = u.heading
+    u.state = MARCH
+}
+
+/// Keep to the road, slow down in bends and mud, stop for whoever is in the way, turn round at the end.
+priv fn Field.drive(mut f: Field, me: u64, mut u: Unit) {
+    u.wait -= DT
+    u.y += (f.land.footing(u.m.x, u.m.z) - u.y) * 0.35
+    if u.wait > 0.0 { return }
+    let (s, c) = std.f32.sin_cos(u.heading)
+    // Who is in front? Wrecks are driven round, everybody else is given some time to get away.
+    let blocked = false
+    let wreck = false
+    for step in 0..2u32 {
+        let k = f.crowd.head[crowd_cell(u.m.x + c * (4.0 + step.to_f32() * 3.5), u.m.z + s * (4.0 + step.to_f32() * 3.5))]
+        while k != NOBODY {
+            let o = f.units[k]
+            if k.to_u64() != me {
+                let ahead = (o.m.x - u.m.x) * c + (o.m.z - u.m.z) * s
+                let aside = std.f32.abs((o.m.z - u.m.z) * c - (o.m.x - u.m.x) * s)
+                if ahead > 1.0 && ahead < 8.5 && aside < (if o.big() { 2.3f32 } else { 1.4f32 }) {
+                    if o.state == DEAD { wreck = true } else if std.f32.cos(o.heading - u.heading) > -0.3 || !o.wheeled() { blocked = true }
+                }
+            }
+            k = f.crowd.next[k]
+        }
+    }
+    u.veer = std.f32.clamp(u.veer + (if wreck { -0.12f32 } else { 0.02f32 }), -2.2, 1.0)
+    if blocked { u.held += DT } else { u.held = std.f32.max(u.held - DT, 0.0) }
+    let aim = f.on_road(u, u.along + u.way * 1.3, 1.75 * u.veer)
+    let dx = aim.x - u.m.x
+    let dz = aim.z - u.m.z
+    if std.f32.hypot(dx, dz) < 7.0 {
+        u.along += u.way * 0.12
+        let end = if u.way > 0.0 { u.along > u.road_to.to_f32() - 1.5 } else { u.along < u.road_from.to_f32() + 1.5 }
+        if end {
+            // Unload, or load again, and go back.
+            u.way = 0.0 - u.way
+            u.wait = f.rng.range_f32(4.0, 14.0)
+            return
+        }
+    }
+    let turn = turn_to(u.heading, std.f32.atan2(dz, dx))
+    let best: f32 = if u.role == JEEP { 10.5 } else { 7.5 }
+    let want = if blocked && u.held < 4.0 { 0.0 } else { best * f.land.speed(TANK, u.m.x, u.m.z) / 9.0 * std.f32.max(std.f32.cos(turn), 0.3) }
+    // `sink` serves as its speed: wheels keep to firm ground and do not get stuck.
+    u.m.sink += std.f32.clamp(want - u.m.sink, -9.0 * DT, 3.0 * DT)
+    let far = u.m.sink * DT
+    u.heading += std.f32.clamp(turn, 0.0 - far / 3.2, far / 3.2)
+    let (hs, hc) = std.f32.sin_cos(u.heading)
+    let nx = std.f32.clamp(u.m.x + hc * far, 1.0, WIDE - 1.0)
+    let nz = std.f32.clamp(u.m.z + hs * far, 1.0, DEEP - 1.0)
+    if !f.land.open_to(TANK, nx, nz) {
+        // Rubble on the road: turn back here.
+        u.m.sink = 0.0
+        u.held += DT
+        if u.held > 2.0 {
+            u.way = 0.0 - u.way
+            u.held = 0.0
+            f.park(mut u)
+        }
+        return
+    }
+    u.m.x = nx
+    u.m.z = nz
+    u.walked += far
+    u.m.trail += far
+    if u.m.trail > 2.5 {
+        f.tracks.push(Track { x0: nx - hc * u.m.trail, z0: nz - hs * u.m.trail, x1: nx, z1: nz, kind: 1, deep: 0.3 + 0.6 * f.land.mud(cell_of(nx, nz)) })
+        u.m.trail = 0.0
+    }
+}
+
+/// An engineer looks for a stuck tank of its own side and digs it out. Answers whether there is one.
+priv fn Field.mend(mut f: Field, me: u64, mut u: Unit) -> bool {
+    if (f.tick + me.to_u32()) % 20 == 0 {
+        u.target = NOBODY
+        let best: f32 = 170.0
+        for i in f.tanks {
+            let o = f.units[i]
+            if o.army != u.army || !o.m.stuck || o.state == DEAD { continue }
+            let d = std.f32.hypot(o.m.x - u.m.x, o.m.z - u.m.z)
+            if d < best {
+                best = d
+                u.target = i
+            }
+        }
+    }
+    if u.target == NOBODY {
+        if u.state == DIG { u.state = if u.army == ROBOTS { MARCH } else { HOLD } }
+        return false
+    }
+    let o = f.units[u.target]
+    let dx = o.m.x - u.m.x
+    let dz = o.m.z - u.m.z
+    let d = std.f32.hypot(dx, dz)
+    if d > 3.6 {
+        f.walk(me, mut u, dx / d, dz / d, 0.95)
+        u.y += (f.land.footing(u.m.x, u.m.z) - u.y) * 0.4
+        u.low *= 0.9
+        return true
+    }
+    if u.state != DIG {
+        u.state = DIG
+        u.since = 0.0
+    }
+    u.heading += turn_to(u.heading, std.f32.atan2(dz, dx)) * 0.2
+    u.low += (0.45 - u.low) * 0.1
+    // Three pairs of hands' worth of work: tools and planks help.
+    let tank = o.m
+    dig_out(mut tank, [u.m], DT * 2.5)
+    o.m = tank
+    f.units[u.target] = o
+    if !tank.stuck {
+        u.target = NOBODY
+        u.state = if u.army == ROBOTS { MARCH } else { HOLD }
+    }
+    true
+}
+
+pub fn Field.fight(mut f: Field) {
+    if f.units.is_empty() { return }
+    f.gather()
+    f.fly()
+    f.land_shells()
+    for i in 0..f.units.len() {
+        let u = f.units[i]
+        f.live(i, mut u)
+        f.units[i] = u
+    }
+    // Fallen houses change the ways: look again, one map after the other.
+    if f.stale > 0 {
+        let k = (f.stale - 1).to_u64()
+        if f.flows[k].survey(f.land) { f.stale -= 1 }
+    }
+    if f.shots.len() > 4000 { f.shots.clear() }
+}

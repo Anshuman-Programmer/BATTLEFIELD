@@ -1,0 +1,306 @@
+/// The land: height, wetness, grass, damage and standing water for every cell of the field.
+///
+/// One cell is half a metre. x runs from the human side (west) to the robot side (east),
+/// z from north to south. Heights are metres, with the plain close to 0.
+namespace battlefield
+
+pub const W: u32 = 3072
+pub const H: u32 = 3072
+pub const CELLS: u32 = W * H
+/// The same in metres.
+pub const WIDE: f32 = 1536.0
+pub const DEEP: f32 = 1536.0
+/// The field is round: this many metres from its middle to the rim. Beyond it nobody goes and nothing stands.
+pub const RIM: f32 = 756.0
+/// Squares of 16 cells across and down, for reporting worn ground.
+pub const WORN_WIDE: u32 = W / 16
+pub const WORN_DEEP: u32 = H / 16
+/// The heart of the field, with the first town, was laid out on a map of its own.
+/// This is where the corner of that map lies on the big one.
+pub const EAST: f32 = 384.0
+pub const SOUTH: f32 = 512.0
+
+/// Metres from here to the rim, less than 0 outside it.
+@inline
+pub fn to_rim(x: f32, z: f32) -> f32 { RIM - std.f32.hypot(x - WIDE * 0.5, z - DEEP * 0.5) }
+
+/// Where the rim is at `z` on the western side. On the eastern side it lies as far from the other edge.
+pub fn rim_x(z: f32) -> f32 {
+    let off = z - DEEP * 0.5
+    WIDE * 0.5 - std.f32.sqrt(std.f32.max(RIM * RIM - off * off, 0.0))
+}
+
+/// The same place, or the nearest one that lies at least `r` metres inside the rim.
+pub fn pull_in(x: f32, z: f32, r: f32) -> Point {
+    let near = to_rim(x, z)
+    if near >= r { return Point { x, z } }
+    let k = (RIM - r) / (RIM - near)
+    Point { x: WIDE * 0.5 + (x - WIDE * 0.5) * k, z: DEEP * 0.5 + (z - DEEP * 0.5) * k }
+}
+
+/// Level of the river, a little below its banks.
+pub const RIVER: f32 = -1.15
+
+/// What a cell is made of, when it is not simply open ground.
+pub const OPEN: u8 = 0
+pub const ROAD: u8 = 1
+pub const TRENCH: u8 = 2
+pub const RUBBLE: u8 = 3
+pub const BUILDING: u8 = 4
+pub const STREAM: u8 = 5
+pub const BRIDGE: u8 = 6
+pub const RAIL: u8 = 7
+
+pub const MUD_ROAD: u8 = 120
+pub const CONCRETE: u8 = 255
+
+pub struct Land {
+    pub height: Vec<f32>
+    /// Depth of standing water, in metres.
+    pub water: Vec<f32>
+    /// 0 dry to 255 soaked.
+    pub wet: Vec<u8>
+    /// 0 bare to 255 thick grass.
+    pub grass: Vec<u8>
+    /// 0 untouched to 255 torn up by shells.
+    pub damage: Vec<u8>
+    pub kind: Vec<u8>
+    /// How much of the cell is road, for a soft edge: up to `MUD_ROAD` for one of earth, 255 for concrete.
+    pub road: Vec<u8>
+    pub seed: u32
+    /// The boxes of cells changed since the renderer last asked.
+    pub dirty: Vec<Rect>
+    /// Squares of 16 cells that boots have worn since they were last reported.
+    pub worn: Vec<u8>
+}
+
+@derive(Copy)
+pub struct Rect {
+    pub x0: u32
+    pub z0: u32
+    pub x1: u32
+    pub z1: u32
+}
+
+/// The cells within `r` metres of a point, clipped to the field.
+pub fn around(x: f32, z: f32, r: f32) -> Rect {
+    Rect {
+        x0: std.f32.to_u32(std.f32.clamp((x - r) * 2.0, 0.0, (W - 1).to_f32()))
+        z0: std.f32.to_u32(std.f32.clamp((z - r) * 2.0, 0.0, (H - 1).to_f32()))
+        x1: std.f32.to_u32(std.f32.clamp((x + r) * 2.0 + 1.0, 0.0, (W - 1).to_f32()))
+        z1: std.f32.to_u32(std.f32.clamp((z + r) * 2.0 + 1.0, 0.0, (H - 1).to_f32()))
+    }
+}
+
+pub fn Land.touch(mut l: Land, r: Rect) { l.dirty.push(r) }
+
+/// Thousands of boots change a little everywhere. Report that one row of squares at a time.
+pub fn Land.report_worn(mut l: Land, tick: u32) {
+    let row = tick % WORN_DEEP
+    let first: u32 = WORN_WIDE
+    let last: u32 = 0
+    for i in 0..WORN_WIDE {
+        let k = row * WORN_WIDE + i
+        if l.worn[k] == 0 { continue }
+        l.worn[k] = 0
+        first = std.num.min(first, i)
+        last = i
+    }
+    if first < WORN_WIDE { l.touch(Rect { x0: first * 16, z0: row * 16, x1: last * 16 + 15, z1: row * 16 + 15 }) }
+}
+
+@inline
+pub fn cell_of(x: f32, z: f32) -> u32 {
+    let i = std.f32.to_u32(std.f32.clamp(x * 2.0, 0.0, (W - 1).to_f32()))
+    let j = std.f32.to_u32(std.f32.clamp(z * 2.0, 0.0, (H - 1).to_f32()))
+    j * W + i
+}
+
+/// Middle of a cell, in metres.
+@inline
+pub fn middle(c: u32) -> (f32, f32) {
+    ((c % W).to_f32() * 0.5 + 0.25, (c / W).to_f32() * 0.5 + 0.25)
+}
+
+/// Height of the ground at any point, blended between the four nearest cells.
+pub fn Land.at(l: Land, x: f32, z: f32) -> f32 {
+    let u = std.f32.clamp(x * 2.0 - 0.5, 0.0, (W - 2).to_f32())
+    let v = std.f32.clamp(z * 2.0 - 0.5, 0.0, (H - 2).to_f32())
+    let i = std.f32.to_u32(u)
+    let j = std.f32.to_u32(v)
+    let fu = u - i.to_f32()
+    let fv = v - j.to_f32()
+    let c = j * W + i
+    let north = std.f32.lerp(l.height[c], l.height[c + 1], fu)
+    let south = std.f32.lerp(l.height[c + W], l.height[c + W + 1], fu)
+    std.f32.lerp(north, south, fv)
+}
+
+/// A repeatable number from 0 to 1 for a lattice point.
+@inline @overflow(wrap)
+pub fn lattice(x: i32, z: i32, seed: u32) -> f32 {
+    let h: u32 = x.to_u32() * 374_761_393u32 + z.to_u32() * 668_265_263u32 + seed * 2_246_822_519u32
+    h = (h ^ (h >> 13)) * 1_274_126_177u32
+    h = h ^ (h >> 16)
+    (h & 65_535).to_f32() / 65_535.0
+}
+
+/// Smooth noise from 0 to 1, one lump per unit.
+@inline
+pub fn noise(x: f32, z: f32, seed: u32) -> f32 {
+    let fx = std.f32.floor(x)
+    let fz = std.f32.floor(z)
+    let i = std.f32.to_i32(fx)
+    let j = std.f32.to_i32(fz)
+    let u = x - fx
+    let v = z - fz
+    u = u * u * (3.0 - 2.0 * u)
+    v = v * v * (3.0 - 2.0 * v)
+    let a = std.f32.lerp(lattice(i, j, seed), lattice(i + 1, j, seed), u)
+    let b = std.f32.lerp(lattice(i, j + 1, seed), lattice(i + 1, j + 1, seed), u)
+    std.f32.lerp(a, b, v)
+}
+
+/// Layers of noise, each turned so that no layer's lattice shows. 0 to 1.
+pub fn cloud(x: f32, z: f32, seed: u32, layers: u32) -> f32 {
+    let sum: f32 = 0.0
+    let size: f32 = 0.5
+    let total: f32 = 0.0
+    let u = x
+    let v = z
+    for k in 0..layers {
+        sum += size * noise(u, v, seed + k)
+        total += size
+        let turned = 1.6 * u - 1.2 * v
+        v = 1.2 * u + 1.6 * v
+        u = turned
+        size *= 0.5
+    }
+    sum / total
+}
+
+/// Where the middle of the river is at `z`. It comes in from the south and ends in the middle of the field; further
+/// north the same line, now on dry land, tells which side of the town is which.
+pub fn river_x(at: f32) -> f32 {
+    let z = at - SOUTH
+    let bend = 14.0 * std.f32.sin(z / 80.0 + 0.7) + 5.0 * std.f32.sin(z / 31.0)
+    EAST + std.f32.lerp(474.0, 396.0, std.f32.smoothstep(60.0, 340.0, z)) + bend
+}
+
+/// Where the river ends, on the map of the heart of the field.
+priv const HEAD: f32 = 304.0
+
+/// Half its width: some ninety metres of water in the south, a round end in the middle, less than 0 where there is none.
+pub fn river_half(at: f32) -> f32 {
+    let z = at - SOUTH - HEAD
+    if z < 0.0 { return std.f32.max(z * 0.8, -45.0) }
+    let full = std.f32.clamp(z / 105.0, 0.0, 1.0)
+    46.0 * std.f32.sqrt(full * (2.0 - full)) + full * (3.0 * std.f32.sin(z / 27.0) + 1.5 * std.f32.sin(z / 9.0))
+}
+
+/// The middle of the empty strip between the two armies, and half its width.
+pub fn strip_x(at: f32) -> f32 {
+    let z = at - SOUTH
+    EAST + std.f32.lerp(400.0, 396.0, std.f32.smoothstep(200.0, 340.0, z)) + 10.0 * std.f32.sin(z / 60.0)
+}
+
+/// It widens round the town, along the river, and round the villages north and south.
+pub fn strip_half(at: f32) -> f32 {
+    let z = at - SOUTH
+    let villages = 24.0 * std.f32.smoothstep(92.0, 44.0, std.f32.abs(z + 48.0)) + 26.0 * std.f32.smoothstep(100.0, 50.0, std.f32.abs(z + 290.0)) + 30.0 * std.f32.smoothstep(96.0, 50.0, std.f32.abs(z - 562.0)) + 28.0 * std.f32.smoothstep(96.0, 48.0, std.f32.abs(z - 810.0))
+    std.f32.lerp(std.f32.lerp(84.0, 116.0, std.f32.smoothstep(66.0, 128.0, z)), 108.0, std.f32.smoothstep(300.0, 372.0, z)) + villages
+}
+
+/// Hills on both sides, rolling plains with shallow hollows between them.
+priv fn bare_height(x: f32, z: f32, seed: u32) -> f32 {
+    // In the middle there are none, wherever their edge wanders: no need to work it out.
+    let hill: f32 = 0.0
+    if x < 318.0 || x > WIDE - 318.0 {
+        let wander = (cloud(x / 80.0, z / 80.0, seed + 11, 3) - 0.5) * 110.0
+        let west = std.f32.smoothstep(262.0, 40.0, x + wander)
+        let east = std.f32.smoothstep(WIDE - 262.0, WIDE - 40.0, x + wander)
+        let rise = std.f32.max(west, east)
+        if rise > 0.0 { hill = rise * (6.0 + 50.0 * cloud(x / 74.0, z / 74.0, seed + 21, 4)) }
+    }
+    let plain = (cloud(x / 58.0, z / 58.0, seed + 31, 3) - 0.42) * 3.4 + (cloud(x / 9.0, z / 9.0, seed + 41, 2) - 0.5) * 0.35
+    hill + plain
+}
+
+/// The bare land before anybody dug, built or shelled anything.
+pub fn Land.new(seed: u32) -> Land {
+    let n = CELLS.to_u64()
+    let height: Vec<f32> = Vec.with_capacity(n)
+    let water: Vec<f32> = Vec.filled(n, 0.0f32)
+    let wet: Vec<u8> = Vec.with_capacity(n)
+    let grass: Vec<u8> = Vec.with_capacity(n)
+    let kind: Vec<u8> = Vec.filled(n, OPEN)
+    for j in 0..H {
+        let z = j.to_f32() * 0.5 + 0.25
+        let mid = river_x(z)
+        let half = river_half(z)
+        let strip = strip_x(z)
+        let reach = strip_half(z)
+        for i in 0..W {
+            let x = i.to_f32() * 0.5 + 0.25
+            let h = bare_height(x, z, seed)
+            // The river lies in a wide shallow valley and cuts a bed with uneven banks.
+            let off = std.f32.abs(x - mid)
+            // Far from the river its uneven banks do not matter.
+            if off < half + 46.0 { off += (noise(x / 5.0, z / 5.0, seed + 51) - 0.5) * 3.0 }
+            let valley = std.f32.smoothstep(half + 42.0, half + 3.0, off)
+            h = std.f32.lerp(h, h * 0.35 - 0.25, valley)
+            let bed = std.f32.smoothstep(half + 3.2, half - 2.5, off)
+            if bed > 0.0 { h = std.f32.lerp(h, -1.85 - 0.5 * noise(x / 6.0, z / 6.0, seed + 61), bed) }
+            let depth = RIVER - h
+            if depth > 0.0 && off < half + 6.0 {
+                water[j * W + i] = depth
+                kind[j * W + i] = STREAM
+            }
+            height.push(h)
+            // Low ground holds water, hills shed it.
+            let low = std.f32.smoothstep(1.2, -0.9, h)
+            let aside = std.f32.abs(x - strip)
+            let torn = if aside > reach + 18.0 { 0.0f32 } else { std.f32.smoothstep(reach + 5.0, reach - 14.0, aside + (noise(x / 13.0, z / 13.0, seed + 71) - 0.5) * 26.0) }
+            let patchy = cloud(x / 15.0, z / 15.0, seed + 81, 3)
+            let soak = 0.26 + 0.42 * low + 0.3 * torn + 0.3 * std.f32.smoothstep(half + 12.0, half, off) + (patchy - 0.5) * 0.34
+            wet.push(byte(soak))
+            let green = 1.0 - 0.55 * low * std.f32.smoothstep(0.35, 0.65, patchy) - torn * (0.72 + 0.5 * patchy) - std.f32.smoothstep(half + 6.0, half + 1.0, off)
+            grass.push(byte(green * (0.78 + 0.3 * noise(x / 3.0, z / 3.0, seed + 91))))
+        }
+    }
+    Land { height, water, wet, grass, damage: Vec.filled(n, 0u8), kind, road: Vec.filled(n, 0u8), seed, dirty: [], worn: Vec.filled((WORN_WIDE * WORN_DEEP).to_u64(), 0u8) }
+}
+
+/// 0..1 as a byte.
+@inline
+pub fn byte(x: f32) -> u8 { std.f32.to_u8(std.f32.clamp(x, 0.0, 1.0) * 255.0) }
+
+/// A bend in a road, a trench or a vehicle's path.
+@derive(Copy)
+pub struct Point {
+    pub x: f32
+    pub z: f32
+}
+
+/// How far a point is from a stretch between two others, and how far along it the nearest place is, 0 to 1.
+@inline
+pub fn from_stretch(x: f32, z: f32, a: Point, b: Point) -> (f32, f32) {
+    let dx = b.x - a.x
+    let dz = b.z - a.z
+    let long = std.f32.max(dx * dx + dz * dz, 1.0e-6)
+    let t = std.f32.clamp(((x - a.x) * dx + (z - a.z) * dz) / long, 0.0, 1.0)
+    let px = a.x + dx * t - x
+    let pz = a.z + dz * t - z
+    (std.f32.sqrt(px * px + pz * pz), t)
+}
+
+/// The box round a stretch, `r` metres wider on every side.
+pub fn around_stretch(a: Point, b: Point, r: f32) -> Rect {
+    let half_x = std.f32.abs(b.x - a.x) * 0.5
+    let half_z = std.f32.abs(b.z - a.z) * 0.5
+    let x = (a.x + b.x) * 0.5
+    let z = (a.z + b.z) * 0.5
+    let wide = around(x, z, half_x + r)
+    let deep = around(x, z, half_z + r)
+    Rect { x0: wide.x0, x1: wide.x1, z0: deep.z0, z1: deep.z1 }
+}

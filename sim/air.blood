@@ -1,0 +1,178 @@
+/// Bombers. Flights of three cross the field in turn, one side and then the other, and drop their
+/// bombs in a row over the enemy. Fire from the ground brings some of them down.
+namespace battlefield
+
+pub const GONE: u32 = 0
+pub const FLYING: u32 = 1
+pub const FALLING: u32 = 2
+pub const WRECK: u32 = 3
+/// Places for planes in the list; the renderer keeps one model for each.
+pub const PLANES: u32 = 12
+
+@derive(Copy)
+pub struct Plane {
+    pub army: u32
+    pub state: u32
+    pub x: f32
+    pub y: f32
+    pub z: f32
+    pub heading: f32
+    pub pitch: f32
+    pub roll: f32
+    pub speed: f32
+    /// The middle of the row of bombs.
+    pub tx: f32
+    pub tz: f32
+    pub bombs: u32
+    /// Seconds to the next bomb.
+    pub next: f32
+    /// Seconds in this state.
+    pub since: f32
+}
+
+priv const TICK: f32 = 0.05
+priv const ROW: u32 = 7
+
+pub fn no_plane() -> Plane { Plane { army: 0, state: GONE, x: 0.0, y: 90.0, z: 0.0, heading: 0.0, pitch: 0.0, roll: 0.0, speed: 0.0, tx: 0.0, tz: 0.0, bombs: 0, next: 0.0, since: 0.0 } }
+
+/// The ground below, also for a plane that is still outside the field.
+priv fn Land.under(l: Land, x: f32, z: f32) -> f32 { l.at(std.f32.clamp(x, 1.0, WIDE - 1.0), std.f32.clamp(z, 1.0, DEEP - 1.0)) }
+
+/// Three planes of this army set out for a place.
+pub fn Field.send_flight(mut f: Field, army: u32, x: f32, z: f32) {
+    while f.planes.len().to_u32() < PLANES { f.planes.push(no_plane()) }
+    let turn = f.rng.range_f32(-0.35, 0.35)
+    let heading: f32 = if army == HUMANS { turn } else { 3.14159 + turn }
+    let (s, c) = std.f32.sin_cos(heading)
+    let speed: f32 = if army == HUMANS { 125.0 } else { 145.0 }
+    let sent: u32 = 0
+    for i in 0..f.planes.len() {
+        if sent == 3 { break }
+        if f.planes[i].state != GONE { continue }
+        // The second and third fly behind and to the sides of the first.
+        let back: f32 = if sent == 0 { 0.0 } else { 24.0 }
+        let side: f32 = if sent == 0 { 0.0 } else if sent == 1 { 27.0 } else { -27.0 }
+        let tx = x - s * side
+        let tz = z + c * side
+        let away = speed * 9.0 + back
+        let px = tx - c * away
+        let pz = tz - s * away
+        let y = f.land.under(px, pz) + 62.0 + sent.to_f32() * 3.0
+        f.planes[i] = Plane { army, state: FLYING, x: px, y, z: pz, heading, pitch: 0.0, roll: 0.0, speed, tx, tz, bombs: ROW, next: 0.0, since: 0.0 }
+        sent += 1
+    }
+}
+
+/// Where the enemy of this army is out in the open, for its bombers.
+priv fn Field.worth_bombing(mut f: Field, army: u32) -> Point {
+    let best = Point { x: strip_x(DEEP * 0.5), z: DEEP * 0.5 }
+    let n = f.units.len()
+    for _ in 0..60u32 {
+        let o = f.units[f.rng.below(n)]
+        if o.army == army || o.state == DEAD || o.house != NOBODY { continue }
+        best = Point { x: o.m.x, z: o.m.z }
+        // Robots on their way are the best target; the humans' line is always there.
+        if army == ROBOTS || std.f32.abs(o.m.x - strip_x(o.m.z)) < strip_half(o.m.z) + 40.0 { return best }
+    }
+    best
+}
+
+/// Tracers from the ground towards a plane.
+priv fn Field.flak(mut f: Field, p: Plane) {
+    let n = f.units.len()
+    for _ in 0..24u32 {
+        let k = f.rng.below(n)
+        let o = f.units[k]
+        if o.army == p.army || o.state == DEAD || (o.role != MACHINE_GUN && o.role != WALKER && o.role != RIFLE) { continue }
+        let d = std.f32.hypot(o.m.x - p.x, o.m.z - p.z)
+        if d > 170.0 { continue }
+        let (s, c) = std.f32.sin_cos(p.heading)
+        let ahead = p.speed * 0.4
+        let x = p.x + c * ahead + f.rng.range_f32(-9.0, 9.0)
+        let y = p.y + f.rng.range_f32(-6.0, 6.0)
+        let z = p.z + s * ahead + f.rng.range_f32(-9.0, 9.0)
+        // Not through the roof of the house next door.
+        let (way, _) = f.trace(o.m.x, o.y + 1.7, o.m.z, x, y, z, o.house, NOBODY, 0.0)
+        if way < 1.0 { continue }
+        let kind: u32 = if o.role == WALKER { 2 } else { o.army }
+        f.shots.push(Shot { kind, x0: o.m.x, y0: o.y + 1.7, z0: o.m.z, x1: x, y1: y, z1: z, time: 0.4, end: 0 })
+        return
+    }
+}
+
+pub fn Field.fly(mut f: Field) {
+    f.raid -= TICK
+    if f.raid <= 0.0 {
+        f.raid = f.rng.range_f32(9.0, 15.0)
+        let army = f.flights % 2
+        f.flights += 1
+        let at = f.worth_bombing(army)
+        f.send_flight(army, at.x, at.z)
+    }
+    for i in 0..f.planes.len() {
+        let p = f.planes[i]
+        if p.state == GONE { continue }
+        p.since += TICK
+        let (s, c) = std.f32.sin_cos(p.heading)
+        if p.state == WRECK {
+            if p.since > 40.0 { p.state = GONE }
+            f.planes[i] = p
+            continue
+        }
+        p.x += c * p.speed * TICK
+        p.z += s * p.speed * TICK
+        let ground = f.land.under(p.x, p.z)
+        let over = to_rim(p.x, p.z) > 3.0
+        if p.state == FALLING {
+            p.pitch = std.f32.max(p.pitch - 0.35 * TICK, -0.75)
+            p.roll += (if i % 2 == 0 { 1.3f32 } else { -1.3f32 }) * TICK
+            p.y -= (3.0 + p.since * 16.0) * TICK
+            p.speed = std.f32.max(p.speed - 22.0 * TICK, 50.0)
+            if p.y <= ground + 0.6 {
+                p.state = if over { WRECK } else { GONE }
+                p.y = ground + 0.5
+                p.since = 0.0
+                p.pitch = -0.18
+                f.planes[i] = p
+                if over {
+                    f.burst(p.x, p.z, 3.6, 0.6)
+                    f.events.push(Event { kind: 10, x: p.x, z: p.z, y: ground + 1.0, size: 4.0, wet: 0.0 })
+                }
+                continue
+            }
+            f.planes[i] = p
+            continue
+        }
+        // Keep the same height over hill and valley.
+        let climb = (f.land.under(p.x + c * 110.0, p.z + s * 110.0) + 62.0 - p.y) * 0.5
+        p.y += std.f32.clamp(climb, -18.0, 24.0) * TICK
+        p.pitch += (std.f32.clamp(climb, -18.0, 24.0) / p.speed - p.pitch) * 0.1
+        // A bomb keeps the speed of its plane while it falls, so it must go long before the target.
+        let along = (p.tx - p.x) * c + (p.tz - p.z) * s
+        let fall = std.f32.sqrt(2.0 * std.f32.max(p.y - ground, 5.0) / 9.8)
+        let carry = p.speed * fall * 0.92
+        p.next -= TICK
+        // Half of the row falls short of the target and half beyond it; the fast ones let go before they reach the map.
+        if p.bombs > 0 && along < carry + 6.4 * ROW.to_f32() && p.next <= 0.0 {
+            p.bombs -= 1
+            p.next = 0.09
+            let there = pull_in(p.x + c * carry + f.rng.range_f32(-3.5, 3.5), p.z + s * carry + f.rng.range_f32(-3.5, 3.5), 2.0)
+            let x = there.x
+            let z = there.z
+            let r = f.rng.range_f32(2.7, 4.0)
+            f.shells.push(Shell { x, z, r, due: fall, target: NOBODY, punch: 0.0, toll: 0.16, up: 0.0 })
+            f.shots.push(Shot { kind: 6, x0: p.x, y0: p.y - 0.9, z0: p.z, x1: x, y1: f.land.at(x, z), z1: z, time: fall, end: 0 })
+        }
+        // Only over the enemy is it fired at.
+        let deep = (p.x - strip_x(std.f32.clamp(p.z, 0.0, DEEP))) * (if p.army == HUMANS { 1.0 } else { -1.0 })
+        if over && deep > -40.0 {
+            if f.rng.below(100) < 45 { f.flak(p) }
+            if f.rng.below(1000) < 6 {
+                p.state = FALLING
+                p.since = 0.0
+            }
+        }
+        if p.since > 5.0 && !over && (p.x - WIDE * 0.5) * c + (p.z - DEEP * 0.5) * s > RIM + 480.0 { p.state = GONE }
+        f.planes[i] = p
+    }
+}

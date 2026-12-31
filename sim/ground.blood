@@ -1,0 +1,227 @@
+/// The ground rules: what the land does to those who cross it, and what they do to the land.
+namespace battlefield
+
+pub const SOLDIER: u32 = 0
+pub const ENGINEER: u32 = 1
+pub const TANK: u32 = 2
+
+/// Somebody or something that moves over the land.
+@derive(Copy)
+pub struct Mover {
+    pub kind: u32
+    pub x: f32
+    pub z: f32
+    /// How far a tank has sunk into the mud: at 1 it is stuck until engineers dig it out.
+    pub sink: f32
+    pub stuck: bool
+    /// Distance since its last track mark.
+    pub trail: f32
+}
+
+/// A stretch of track left on the ground.
+@derive(Copy)
+pub struct Track {
+    pub x0: f32
+    pub z0: f32
+    pub x1: f32
+    pub z1: f32
+    /// 0 boots, 1 wheels, 2 tank tracks.
+    pub kind: u32
+    pub deep: f32
+}
+
+/// 0 firm to 1 deep mud: wet and without roots to hold it. A road has a hard bed under its mud.
+pub fn Land.mud(l: Land, c: u32) -> f32 {
+    let bare = 1.0 - l.grass[c].to_f32() / 255.0
+    let mud = bare * std.f32.smoothstep(0.3, 0.9, l.wet[c].to_f32() / 255.0)
+    if l.paved(c) { 0.0 } else if l.kind[c] == ROAD { mud * 0.35 } else if l.kind[c] == BRIDGE || l.kind[c] == RUBBLE || l.kind[c] == BUILDING { 0.0 } else { mud }
+}
+
+/// Is there concrete here that no shell has broken yet?
+@inline
+pub fn Land.paved(l: Land, c: u32) -> bool { l.kind[c] == ROAD && l.road[c] > MUD_ROAD }
+
+/// How steep the ground is, as rise over run.
+pub fn Land.slope(l: Land, x: f32, z: f32) -> f32 {
+    std.f32.hypot(l.at(x + 0.75, z) - l.at(x - 0.75, z), l.at(x, z + 0.75) - l.at(x, z - 0.75)) / 1.5
+}
+
+/// Metres a second for somebody of this kind here. 0 means that they cannot pass.
+pub fn Land.speed(l: Land, kind: u32, x: f32, z: f32) -> f32 {
+    let c = cell_of(x, z)
+    let what = l.kind[c]
+    let mud = l.mud(c)
+    let deep = l.water[c]
+    if kind == TANK {
+        if what == RUBBLE || what == BUILDING { return 0.0 }
+        // A tank bridges a trench if it is slow about it.
+        let pace: f32 = if l.paved(c) { 11.0 } else if what == ROAD || what == BRIDGE { 9.0 } else if what == TRENCH { 1.6 } else { 6.0 }
+        let climb = if what == TRENCH { 1.0 } else { std.f32.clamp(1.3 - l.slope(x, z), 0.25, 1.0) }
+        return pace * climb * (1.0 - 0.6 * mud) * (if what != BRIDGE && deep > 0.4 { 0.5 } else { 1.0 })
+    }
+    let pace: f32 = if what == ROAD || what == BRIDGE { 4.2 } else if what == TRENCH { 2.6 } else if what == RUBBLE { 1.5 } else { 3.4 }
+    let climb = if what == TRENCH { 1.0 } else { std.f32.clamp(1.25 - 0.7 * l.slope(x, z), 0.3, 1.0) }
+    let wade: f32 = if what == BRIDGE { 1.0 } else { 1.0 - 0.6 * std.f32.smoothstep(0.1, 0.9, deep) }
+    pace * climb * (1.0 - 0.58 * mud) * wade
+}
+
+/// How easily somebody standing here is hit: 1 in the open on a road, little in a trench.
+pub fn Land.exposure(l: Land, x: f32, z: f32) -> f32 {
+    let c = cell_of(x, z)
+    match l.kind[c] {
+        ROAD | BRIDGE | RAIL => 1.0
+        TRENCH => 0.15
+        RUBBLE => 0.35
+        BUILDING => 0.3
+        _ => if l.damage[c] > 150 { 0.55 } else { 0.85 - 0.1 * l.grass[c].to_f32() / 255.0 }
+    }
+}
+
+/// How far somebody standing here can see, and how much further than on the plain they can shoot.
+pub fn Land.sight(l: Land, x: f32, z: f32) -> f32 {
+    std.f32.clamp(110.0 + 5.0 * std.f32.max(l.at(x, z), -2.0), 90.0, 260.0)
+}
+
+pub fn Land.reach(l: Land, x: f32, z: f32) -> f32 {
+    std.f32.clamp(1.0 + 0.016 * l.at(x, z), 0.9, 1.5)
+}
+
+/// Can eyes `up` metres above one place see something as high above the other?
+pub fn Land.sees(l: Land, ax: f32, az: f32, bx: f32, bz: f32, up: f32) -> bool {
+    let far = std.f32.hypot(bx - ax, bz - az)
+    if far > l.sight(ax, az) { return false }
+    let from = l.at(ax, az) + up
+    let to = l.at(bx, bz) + up
+    let t: f32 = 1.5
+    while t < far - 1.5 {
+        let k = t / far
+        let x = std.f32.lerp(ax, bx, k)
+        let z = std.f32.lerp(az, bz, k)
+        // A standing building hides what is behind it.
+        let wall: f32 = if l.kind[cell_of(x, z)] == BUILDING { 6.0 } else { 0.0 }
+        if l.at(x, z) + wall > std.f32.lerp(from, to, k) { return false }
+        t += 1.0
+    }
+    true
+}
+
+/// Wear one spot: grass goes first, then the bare earth gets wet and soft.
+pub fn Land.tread(mut l: Land, x: f32, z: f32, weight: f32) {
+    let c = cell_of(x, z)
+    let before = l.grass[c].to_f32()
+    l.grass[c] = std.f32.to_u8(std.f32.max(before - weight * 255.0, 0.0))
+    if before < 90.0 && l.kind[c] == OPEN {
+        l.wet[c] = std.f32.to_u8(std.f32.min(l.wet[c].to_f32() + weight * 60.0, 235.0))
+    }
+}
+
+/// Move something for `seconds` in a direction of length 1. Answers how far it got.
+pub fn Land.advance(mut l: Land, mut tracks: Vec<Track>, mut m: Mover, dx: f32, dz: f32, seconds: f32) -> f32 {
+    if m.stuck { return 0.0 }
+    let speed = l.speed(m.kind, m.x, m.z)
+    let far = speed * seconds
+    let x = std.f32.clamp(m.x + dx * far, 0.5, WIDE - 0.5)
+    let z = std.f32.clamp(m.z + dz * far, 0.5, DEEP - 0.5)
+    if l.speed(m.kind, x, z) <= 0.0 { return 0.0 }
+    if m.kind == TANK {
+        // Both tracks wear the ground. Deep mud drags the tank down, firm ground lets it recover.
+        for side in 0..2u32 {
+            let off: f32 = if side == 0 { 1.2 } else { -1.2 }
+            l.tread(x - dz * off, z + dx * off, 0.3 * far)
+        }
+        let mud = l.mud(cell_of(x, z))
+        m.sink = std.f32.max(m.sink + (if mud > 0.6 { (mud - 0.6) * 0.16 * far } else { -0.12 * far }), 0.0)
+        if m.sink >= 1.0 {
+            m.sink = 1.0
+            m.stuck = true
+        }
+    } else { l.tread(x, z, 0.010 * far) }
+    m.trail += far
+    // Boots leave less than tracks do: they are marked further apart.
+    if m.trail >= (if m.kind == TANK { 2.0f32 } else { 6.0f32 }) {
+        let back = std.f32.min(m.trail, 3.0)
+        tracks.push(Track { x0: x - dx * back, z0: z - dz * back, x1: x, z1: z, kind: if m.kind == TANK { 2 } else { 0 }, deep: 0.35 + 0.65 * l.mud(cell_of(x, z)) })
+        m.trail = 0.0
+        if m.kind == TANK { l.touch(around(x, z, 3.0)) } else {
+            let c = cell_of(x, z)
+            l.worn[c / W / 16 * WORN_WIDE + c % W / 16] = 1
+        }
+    }
+    m.x = x
+    m.z = z
+    far
+}
+
+/// Engineers within 5 metres dig a stuck tank out; four of them need about 15 seconds.
+pub fn dig_out(mut tank: Mover, crew: [Mover], seconds: f32) {
+    if !tank.stuck { return }
+    for e in crew {
+        if e.kind == ENGINEER && std.f32.hypot(e.x - tank.x, e.z - tank.z) < 5.0 { tank.sink -= seconds / 60.0 }
+    }
+    if tank.sink <= 0.0 {
+        tank.sink = 0.0
+        tank.stuck = false
+    }
+}
+
+/// Lay the tracks of a vehicle that passed before the battle, wearing the ground as it goes.
+priv fn roll(mut l: Land, mut tracks: Vec<Track>, a: Point, b: Point, kind: u32) -> bool {
+    let what = l.kind[cell_of(b.x, b.z)]
+    if what == TRENCH || what == BUILDING || what == STREAM || what == RUBBLE { return false }
+    if b.x < 2.0 || b.z < 2.0 || b.x > WIDE - 2.0 || b.z > DEEP - 2.0 { return false }
+    let long = std.f32.max(std.f32.hypot(b.x - a.x, b.z - a.z), 0.01)
+    let dx = (b.x - a.x) / long
+    let dz = (b.z - a.z) / long
+    let gauge: f32 = if kind == 2 { 1.2 } else { 0.85 }
+    for step in 0..4u32 {
+        let t = step.to_f32() / 4.0
+        for side in 0..2u32 {
+            let off = if side == 0 { gauge } else { 0.0 - gauge }
+            l.tread(std.f32.lerp(a.x, b.x, t) - dz * off, std.f32.lerp(a.z, b.z, t) + dx * off, if kind == 2 { 0.4 } else { 0.25 })
+        }
+    }
+    tracks.push(Track { x0: a.x, z0: a.z, x1: b.x, z1: b.z, kind, deep: 0.35 + 0.65 * l.mud(cell_of(b.x, b.z)) })
+    true
+}
+
+/// Weeks of traffic: along every road, out to the gun pits, and across the fields.
+pub fn old_traffic(mut l: Land, roads: Lines, props: Vec<Prop>, mut rng: std.rand.Rng) -> Vec<Track> {
+    let tracks: Vec<Track> = []
+    for line in roads.lines {
+        if line.kind == TRACKS { continue }
+        for pass in 0..5u32 {
+            let shift = rng.range_f32(0.0 - line.half, line.half) * 0.55
+            let kind: u32 = if pass % 3 == 2 { 2 } else { 1 }
+            for k in line.first..line.first + line.count - 1 {
+                let a = roads.points[k]
+                let b = roads.points[k + 1]
+                let turn = std.f32.atan2(b.z - a.z, b.x - a.x)
+                let (s, c) = std.f32.sin_cos(turn)
+                let sway = shift + 0.5 * std.f32.sin(k.to_f32() * 0.35 + pass.to_f32())
+                let next = shift + 0.5 * std.f32.sin((k + 1).to_f32() * 0.35 + pass.to_f32())
+                if l.kind[cell_of(b.x, b.z)] == BRIDGE { continue }
+                roll(mut l, mut tracks, Point { x: a.x - s * sway, z: a.z + c * sway }, Point { x: b.x - s * next, z: b.z + c * next }, kind)
+            }
+        }
+    }
+    for n in 0..240u32 {
+        let west = n % 2 == 0
+        let at = Point { x: if west { rng.range_f32(20.0, 600.0) } else { rng.range_f32(WIDE - 600.0, WIDE - 20.0) }, z: rng.range_f32(12.0, DEEP - 12.0) }
+        // Some come from a gun pit instead.
+        if n < 80 {
+            let pick = rng.below(props.len())
+            let prop = props[pick]
+            if prop.kind == GUN_PIT { at = Point { x: prop.x + (if west { -5.5f32 } else { 5.5f32 }), z: prop.z } }
+        }
+        let turn = if west { 3.14f32 } else { 0.0f32 } + rng.range_f32(-1.0, 1.0)
+        let kind: u32 = if n % 3 == 0 { 1 } else { 2 }
+        for k in 0..90u32 {
+            turn += (noise(k.to_f32() / 9.0, n.to_f32() * 3.7, l.seed + 191) - 0.5) * 0.22
+            let (s, c) = std.f32.sin_cos(turn)
+            let next = Point { x: at.x + c * 2.2, z: at.z + s * 2.2 }
+            if !roll(mut l, mut tracks, at, next, kind) { break }
+            at = next
+        }
+    }
+    tracks
+}

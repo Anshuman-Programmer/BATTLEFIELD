@@ -1,0 +1,404 @@
+/// The WebAssembly surface. JavaScript holds a `Field` as an opaque handle and passes buffers it
+/// got from `blood_alloc`. A stale or wrong handle answers 0. Each list function answers how many
+/// records there are; it fills as many as fit.
+namespace battlefield
+
+@export("bf_new")
+pub fn bf_new(seed: u32) -> u64 {
+    match std.hot.try_box_new(Field.new(seed)) {
+        .Ok(handle) => handle
+        .Err(_) => 0
+    }
+}
+
+@export("bf_free")
+pub fn bf_free(handle: u64) -> u32 { if std.hot.try_box_drop<Field>(handle) { 1 } else { 0 } }
+
+@export("bf_step")
+pub fn bf_step(handle: u64, ticks: u32) -> u32 {
+    std.hot.try_with_box_mut<Field, u32>(handle, { mut f =>
+        for _ in 0..ticks { f.step() }
+        f.tick
+    }) ?? 0
+}
+
+@export("bf_explode")
+pub fn bf_explode(handle: u64, x: f32, z: f32, r: f32) -> u32 {
+    std.hot.try_with_box_mut<Field, u32>(handle, { mut f =>
+        f.explode(x, z, std.f32.clamp(r, 0.8, 9.0))
+        1
+    }) ?? 0
+}
+
+/// A box of cells: ground height and water level for each, then wetness, grass, damage and road
+/// as bytes, then kind of cell. West, north, width and depth are in cells.
+@export("bf_cells")
+pub fn bf_cells(handle: u64, x0: u32, z0: u32, wide: u32, deep: u32, mut levels: [f32], mut ground: [u8], mut kinds: [u8]) -> u32 {
+    let n = wide.to_u64() * deep.to_u64()
+    if x0 + wide > W || z0 + deep > H || levels.len() < n * 2 || ground.len() < n * 4 || kinds.len() < n { return 0 }
+    std.hot.try_with_box<Field, u32>(handle, { f =>
+        let at: u64 = 0
+        for j in z0..z0 + deep {
+            for i in x0..x0 + wide {
+                let c = j * W + i
+                let h = f.land.height[c]
+                levels[at * 2] = h
+                levels[at * 2 + 1] = h + f.land.water[c]
+                ground[at * 4] = f.land.wet[c]
+                ground[at * 4 + 1] = f.land.grass[c]
+                ground[at * 4 + 2] = f.land.damage[c]
+                ground[at * 4 + 3] = f.land.road[c]
+                kinds[at] = f.land.kind[c]
+                at += 1
+            }
+        }
+        1
+    }) ?? 0
+}
+
+/// The boxes of cells changed since the last call, as west, north, east, south. All are forgotten
+/// afterwards, so `out` must be big enough; when it is not, the last box covers the whole field.
+@export("bf_dirty")
+pub fn bf_dirty(handle: u64, mut out: [u32]) -> u32 {
+    std.hot.try_with_box_mut<Field, u32>(handle, { mut f =>
+        let n = std.num.min(f.land.dirty.len(), out.len() / 4)
+        for i in 0..n {
+            let r = f.land.dirty[i]
+            out[i * 4] = r.x0
+            out[i * 4 + 1] = r.z0
+            out[i * 4 + 2] = r.x1
+            out[i * 4 + 3] = r.z1
+        }
+        if n < f.land.dirty.len() && n > 0 {
+            out[n * 4 - 4] = 0
+            out[n * 4 - 3] = 0
+            out[n * 4 - 2] = W - 1
+            out[n * 4 - 1] = H - 1
+        }
+        f.land.dirty.clear()
+        n.to_u32()
+    }) ?? 0
+}
+
+/// kind, x, z, angle, half width, half depth, base, stage, health left 0 to 1, first wing, wings, first opening, openings.
+@export("bf_buildings")
+pub fn bf_buildings(handle: u64, mut out: [f32]) -> u32 {
+    std.hot.try_with_box<Field, u32>(handle, { f =>
+        for i in 0..std.num.min(out.len() / 13, f.town.buildings.len()) {
+            let b = f.town.buildings[i]
+            let at = i * 13
+            out[at] = b.kind.to_f32()
+            out[at + 1] = b.x
+            out[at + 2] = b.z
+            out[at + 3] = b.angle
+            out[at + 4] = b.hw
+            out[at + 5] = b.hd
+            out[at + 6] = b.base
+            out[at + 7] = b.stage.to_f32()
+            out[at + 8] = b.health / b.strength
+            out[at + 9] = b.first_wing.to_f32()
+            out[at + 10] = b.wings.to_f32()
+            out[at + 11] = b.first_opening.to_f32()
+            out[at + 12] = b.openings.to_f32()
+        }
+        f.town.buildings.len().to_u32()
+    }) ?? 0
+}
+
+/// u, v, half width, half depth, wall height, floors, roof.
+@export("bf_wings")
+pub fn bf_wings(handle: u64, mut out: [f32]) -> u32 {
+    std.hot.try_with_box<Field, u32>(handle, { f =>
+        for i in 0..std.num.min(out.len() / 7, f.town.wings.len()) {
+            let w = f.town.wings[i]
+            let at = i * 7
+            out[at] = w.u
+            out[at + 1] = w.v
+            out[at + 2] = w.hw
+            out[at + 3] = w.hd
+            out[at + 4] = w.tall
+            out[at + 5] = w.floors.to_f32()
+            out[at + 6] = w.roof.to_f32()
+        }
+        f.town.wings.len().to_u32()
+    }) ?? 0
+}
+
+/// wing within its building, side, along, sill, width, height, door.
+@export("bf_openings")
+pub fn bf_openings(handle: u64, mut out: [f32]) -> u32 {
+    std.hot.try_with_box<Field, u32>(handle, { f =>
+        for i in 0..std.num.min(out.len() / 7, f.town.openings.len()) {
+            let o = f.town.openings[i]
+            let at = i * 7
+            out[at] = o.wing.to_f32()
+            out[at + 1] = o.side.to_f32()
+            out[at + 2] = o.along
+            out[at + 3] = o.sill
+            out[at + 4] = o.wide
+            out[at + 5] = o.tall
+            out[at + 6] = if o.door { 1.0 } else { 0.0 }
+        }
+        f.town.openings.len().to_u32()
+    }) ?? 0
+}
+
+/// Lines as kind, first point, points, half width; points as x, z. `which` is 0 for roads, 1 for trenches and wire.
+@export("bf_lines")
+pub fn bf_lines(handle: u64, which: u32, mut lines: [f32], mut points: [f32]) -> u32 {
+    std.hot.try_with_box<Field, u32>(handle, { f =>
+        let roads = which == 0
+        for i in 0..std.num.min(lines.len() / 4, if roads { f.roads.lines.len() } else { f.trenches.lines.len() }) {
+            let l = if roads { f.roads.lines[i] } else { f.trenches.lines[i] }
+            lines[i * 4] = l.kind.to_f32() + (if l.paved { 64.0f32 } else { 0.0f32 })
+            lines[i * 4 + 1] = l.first.to_f32()
+            lines[i * 4 + 2] = l.count.to_f32()
+            lines[i * 4 + 3] = l.half
+        }
+        for i in 0..std.num.min(points.len() / 2, if roads { f.roads.points.len() } else { f.trenches.points.len() }) {
+            let at = if roads { f.roads.points[i] } else { f.trenches.points[i] }
+            points[i * 2] = at.x
+            points[i * 2 + 1] = at.z
+        }
+        1
+    }) ?? 0
+}
+
+/// kind, x, z, angle, size.
+@export("bf_props")
+pub fn bf_props(handle: u64, mut out: [f32]) -> u32 {
+    std.hot.try_with_box<Field, u32>(handle, { f =>
+        for i in 0..std.num.min(out.len() / 5, f.props.len()) {
+            let p = f.props[i]
+            let at = i * 5
+            out[at] = p.kind.to_f32()
+            out[at + 1] = p.x
+            out[at + 2] = p.z
+            out[at + 3] = p.angle
+            out[at + 4] = p.size
+        }
+        f.props.len().to_u32()
+    }) ?? 0
+}
+
+/// Tracks from number `from` on: x and z of both ends, kind, depth. Those before it are forgotten.
+@export("bf_tracks")
+pub fn bf_tracks(handle: u64, from: u32, mut out: [f32]) -> u32 {
+    std.hot.try_with_box_mut<Field, u32>(handle, { mut f =>
+        let n = f.tracks.len()
+        let i = (std.num.max(from, f.told) - f.told).to_u64()
+        let at: u64 = 0
+        while i < n && at + 6 <= out.len() {
+            let t = f.tracks[i]
+            out[at] = t.x0
+            out[at + 1] = t.z0
+            out[at + 2] = t.x1
+            out[at + 3] = t.z1
+            out[at + 4] = t.kind.to_f32()
+            out[at + 5] = t.deep
+            at += 6
+            i += 1
+        }
+        if i == n && n > 0 {
+            f.told += n.to_u32()
+            f.tracks.clear()
+        }
+        f.told
+    }) ?? 0
+}
+
+/// Everything that happened since the last call: kind, x, z, y, size, wetness.
+@export("bf_events")
+pub fn bf_events(handle: u64, mut out: [f32]) -> u32 {
+    std.hot.try_with_box_mut<Field, u32>(handle, { mut f =>
+        let n = std.num.min(out.len() / 6, f.events.len())
+        for i in 0..n {
+            let e = f.events[i]
+            let at = i * 6
+            out[at] = e.kind.to_f32()
+            out[at + 1] = e.x
+            out[at + 2] = e.z
+            out[at + 3] = e.y
+            out[at + 4] = e.size
+            out[at + 5] = e.wet
+        }
+        f.events.clear()
+        n.to_u32()
+    }) ?? 0
+}
+
+/// Bridges as x, z, angle, half length, half width, height of the deck.
+@export("bf_bridges")
+pub fn bf_bridges(mut out: [f32]) -> u32 {
+    if out.len() < BRIDGES.to_u64() * 6 { return BRIDGES }
+    for i in 0..BRIDGES {
+        let b = bridge_at(i)
+        let at = i * 6
+        out[at] = b.x
+        out[at + 1] = b.z
+        out[at + 2] = b.angle
+        out[at + 3] = b.half
+        out[at + 4] = b.side
+        out[at + 5] = b.deck
+    }
+    BRIDGES
+}
+
+/// The ground rules at one place: height, wetness, grass, damage, water, kind, mud, speed of a
+/// soldier and of a tank, exposure, sight, reach.
+@export("bf_ground")
+pub fn bf_ground(handle: u64, x: f32, z: f32, mut out: [f32]) -> u32 {
+    if out.len() < 12 { return 0 }
+    std.hot.try_with_box<Field, u32>(handle, { f =>
+        let c = cell_of(x, z)
+        out[0] = f.land.at(x, z)
+        out[1] = f.land.wet[c].to_f32() / 255.0
+        out[2] = f.land.grass[c].to_f32() / 255.0
+        out[3] = f.land.damage[c].to_f32() / 255.0
+        out[4] = f.land.water[c]
+        out[5] = f.land.kind[c].to_f32()
+        out[6] = f.land.mud(c)
+        out[7] = f.land.speed(SOLDIER, x, z)
+        out[8] = f.land.speed(TANK, x, z)
+        out[9] = f.land.exposure(x, z)
+        out[10] = f.land.sight(x, z)
+        out[11] = f.land.reach(x, z)
+        1
+    }) ?? 0
+}
+
+/// Tick, buildings, places to fire from, craters, tracks, props, how often props changed, fingerprint,
+/// then lines and points of the roads, lines and points of the trenches.
+@export("bf_stats")
+pub fn bf_stats(handle: u64, deep: u32, mut out: [u32]) -> u32 {
+    if out.len() < 12 { return 0 }
+    std.hot.try_with_box<Field, u32>(handle, { f =>
+        out[0] = f.tick
+        out[1] = f.town.buildings.len().to_u32()
+        let posts: u32 = 0
+        for i in 0..f.town.buildings.len().to_u32() { posts += f.town.posts(i).len().to_u32() }
+        out[2] = posts
+        out[3] = f.craters.len().to_u32()
+        out[4] = f.told + f.tracks.len().to_u32()
+        out[5] = f.props.len().to_u32()
+        out[6] = f.props_changed
+        out[7] = if deep == 1 { f.fingerprint() } else { 0 }
+        out[8] = f.roads.lines.len().to_u32()
+        out[9] = f.roads.points.len().to_u32()
+        out[10] = f.trenches.lines.len().to_u32()
+        out[11] = f.trenches.points.len().to_u32()
+        1
+    }) ?? 0
+}
+
+/// Bring both armies onto the field. Answers how many units there are.
+@export("bf_deploy")
+pub fn bf_deploy(handle: u64, seed: u32) -> u32 {
+    std.hot.try_with_box_mut<Field, u32>(handle, { mut f =>
+        f.deploy(seed)
+        f.units.len().to_u32()
+    }) ?? 0
+}
+
+/// army, role, state, x, y, z, heading, aim, pitch, metres walked, low, kick, seconds in this state, health, stuck.
+@export("bf_units")
+pub fn bf_units(handle: u64, mut out: [f32]) -> u32 {
+    std.hot.try_with_box<Field, u32>(handle, { f =>
+        for i in 0..std.num.min(out.len() / 19, f.units.len()) {
+            let u = f.units[i]
+            let at = i * 19
+            out[at] = u.army.to_f32()
+            out[at + 1] = u.role.to_f32()
+            out[at + 2] = u.state.to_f32()
+            out[at + 3] = u.m.x
+            out[at + 4] = u.y
+            out[at + 5] = u.m.z
+            out[at + 6] = u.heading
+            out[at + 7] = u.aim
+            out[at + 8] = u.pitch
+            out[at + 9] = u.walked
+            out[at + 10] = u.low
+            out[at + 11] = u.kick
+            out[at + 12] = u.since
+            out[at + 13] = u.health
+            out[at + 14] = if u.m.stuck { 1.0 } else { 0.0 }
+            out[at + 15] = u.px
+            out[at + 16] = u.py
+            out[at + 17] = u.pz
+            out[at + 18] = if u.house != NOBODY { 1.0 } else { 0.0 }
+        }
+        f.units.len().to_u32()
+    }) ?? 0
+}
+
+/// Planes: army, state, x, y, z, heading, pitch, roll, seconds in this state, bombs left.
+@export("bf_planes")
+pub fn bf_planes(handle: u64, mut out: [f32]) -> u32 {
+    std.hot.try_with_box<Field, u32>(handle, { f =>
+        for i in 0..std.num.min(out.len() / 10, f.planes.len()) {
+            let p = f.planes[i]
+            let at = i * 10
+            out[at] = p.army.to_f32()
+            out[at + 1] = p.state.to_f32()
+            out[at + 2] = p.x
+            out[at + 3] = p.y
+            out[at + 4] = p.z
+            out[at + 5] = p.heading
+            out[at + 6] = p.pitch
+            out[at + 7] = p.roll
+            out[at + 8] = p.since
+            out[at + 9] = p.bombs.to_f32()
+        }
+        f.planes.len().to_u32()
+    }) ?? 0
+}
+
+/// Send a flight of one army's bombers to a place now.
+@export("bf_raid")
+pub fn bf_raid(handle: u64, army: u32, x: f32, z: f32) -> u32 {
+    std.hot.try_with_box_mut<Field, u32>(handle, { mut f =>
+        f.send_flight(if army == HUMANS { HUMANS } else { ROBOTS }, std.f32.clamp(x, 5.0, WIDE - 5.0), std.f32.clamp(z, 5.0, DEEP - 5.0))
+        1
+    }) ?? 0
+}
+
+/// Everything fired since the last call: kind, where from, where to, seconds on the way, what stops it.
+@export("bf_shots")
+pub fn bf_shots(handle: u64, mut out: [f32]) -> u32 {
+    std.hot.try_with_box_mut<Field, u32>(handle, { mut f =>
+        let n = std.num.min(out.len() / 9, f.shots.len())
+        for i in 0..n {
+            let s = f.shots[i]
+            let at = i * 9
+            out[at + 8] = s.end.to_f32()
+            out[at] = s.kind.to_f32()
+            out[at + 1] = s.x0
+            out[at + 2] = s.y0
+            out[at + 3] = s.z0
+            out[at + 4] = s.x1
+            out[at + 5] = s.y1
+            out[at + 6] = s.z1
+            out[at + 7] = s.time
+        }
+        f.shots.clear()
+        n.to_u32()
+    }) ?? 0
+}
+
+/// Humans and robots still standing, humans and robots lost, robots that broke through, stuck tanks.
+@export("bf_score")
+pub fn bf_score(handle: u64, mut out: [u32]) -> u32 {
+    if out.len() < 6 { return 0 }
+    std.hot.try_with_box<Field, u32>(handle, { f =>
+        for i in 0..6u64 { out[i] = 0 }
+        for u in f.units {
+            if u.state == DEAD { continue }
+            out[u.army.to_u64()] += 1
+            if u.m.stuck { out[5] += 1 }
+        }
+        out[2] = f.lost[0]
+        out[3] = f.lost[1]
+        out[4] = f.broken
+        1
+    }) ?? 0
+}

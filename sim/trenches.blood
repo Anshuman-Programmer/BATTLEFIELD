@@ -1,0 +1,209 @@
+/// Trenches: three zigzag lines on each side, the paths that connect them, forward saps,
+/// gun pits, dugouts and the belts of wire in front.
+namespace battlefield
+
+pub const FRONT: u32 = 0
+pub const SUPPORT: u32 = 1
+pub const RESERVE: u32 = 2
+pub const CONNECTING: u32 = 3
+pub const SAP: u32 = 4
+pub const WIRE: u32 = 5
+
+pub const TRENCH_DEPTH: f32 = 1.75
+
+/// Something that stands on the land. What `size` means depends on `kind`.
+@derive(Copy)
+pub struct Prop {
+    pub kind: u32
+    pub x: f32
+    pub z: f32
+    pub angle: f32
+    pub size: f32
+}
+
+pub const GUN_PIT: u32 = 0
+pub const DUGOUT: u32 = 1
+pub const TREE: u32 = 2
+pub const STUMP: u32 = 3
+pub const HEDGE: u32 = 4
+pub const FENCE: u32 = 5
+pub const BROKEN_FENCE: u32 = 6
+pub const WAGON: u32 = 7
+pub const FIR: u32 = 8
+pub const BUSH: u32 = 9
+pub const POLE: u32 = 10
+/// Steel beams welded into a star, against tanks.
+pub const HEDGEHOG: u32 = 11
+/// What stands in a camp: these have to be walked round.
+pub const TENT: u32 = 12
+pub const DEPOT: u32 = 13
+pub const TOWER: u32 = 14
+/// What a shell leaves of any of them.
+pub const WRECKAGE: u32 = 15
+
+/// Where a line of the western side runs at `z`. The eastern side is worked out from the same rule.
+pub fn front_x(side: f32, line: u32, z: f32) -> f32 {
+    let back: f32 = if line == 0 { 0.0 } else if line == 1 { 33.0 } else { 70.0 }
+    let sway = 5.0 * std.f32.sin((z - SOUTH) / 37.0 + side + line.to_f32() * 1.7)
+    strip_x(z) + side * (strip_half(z) + back + sway)
+}
+
+/// One line from north to south that jogs forward and back every few metres, so no shell or
+/// gun can sweep all of it. It is cut wherever a road passes.
+priv fn dig_line(l: Land, mut s: Lines, mut rng: std.rand.Rng, side: f32, line: u32) {
+    let z: f32 = if line == 2 { 40.0 } else { 14.0 }
+    let end: f32 = if line == 2 { DEEP - 42.0 } else { DEEP - 14.0 }
+    let ahead = false
+    let first = s.points.len().to_u32()
+    while z < end {
+        let jog: f32 = if ahead { 3.4 } else { -3.4 }
+        let x = front_x(side, line, z) - side * jog
+        if l.road_near(x, z, 6.5) || to_rim(x, z) < 14.0 {
+            close_line(mut s, line, first)
+            first = s.points.len().to_u32()
+            z += 2.5
+            continue
+        }
+        s.points.push(Point { x, z })
+        // A bay, then a slanted step to the next one.
+        let bay = rng.range_f32(6.5, 9.5)
+        let last = Point { x: front_x(side, line, z + bay) - side * jog, z: z + bay }
+        if !l.road_near(last.x, last.z, 6.5) && !l.road_near(x, z + bay * 0.5, 6.0) { s.points.push(last) }
+        z += bay + rng.range_f32(3.0, 4.6)
+        ahead = !ahead
+    }
+    close_line(mut s, line, first)
+}
+
+priv fn close_line(mut s: Lines, kind: u32, first: u32) {
+    let count = s.points.len().to_u32() - first
+    if count < 2 {
+        s.points.truncate(first.to_u64())
+        return
+    }
+    s.lines.push(Line { kind, first, count, half: if kind >= CONNECTING { 0.85 } else { 1.05 }, paved: false })
+}
+
+/// A path from one line back to the next, zigzag so that nobody can fire along it.
+priv fn dig_path(l: Land, mut s: Lines, side: f32, from: Point, to: Point, kind: u32) {
+    let first = s.points.len().to_u32()
+    let long = std.f32.hypot(to.x - from.x, to.z - from.z)
+    let steps = std.num.max(std.f32.to_u32(long / 6.5), 1)
+    let nx = 0.0 - (to.z - from.z) / long
+    let nz = (to.x - from.x) / long
+    for k in 0..=steps {
+        let t = k.to_f32() / steps.to_f32()
+        let jog: f32 = if k == 0 || k == steps { 0.0 } else if k % 2 == 0 { 1.9 } else { -1.9 }
+        let x = std.f32.lerp(from.x, to.x, t) + nx * jog * side
+        let z = std.f32.lerp(from.z, to.z, t) + nz * jog
+        if l.road_near(x, z, 6.0) || to_rim(x, z) < 12.0 { break }
+        s.points.push(Point { x, z })
+    }
+    close_line(mut s, kind, first)
+}
+
+pub fn lay_trenches(l: Land, mut rng: std.rand.Rng, mut props: Vec<Prop>) -> Lines {
+    let s = Lines.new()
+    for flank in 0..2u32 {
+        let side: f32 = if flank == 0 { -1.0 } else { 1.0 }
+        for line in 0..3u32 { dig_line(l, mut s, mut rng, side, line) }
+        let z: f32 = 34.0
+        while z < DEEP - 26.0 {
+            let drift = rng.range_f32(-9.0, 9.0)
+            let a = Point { x: front_x(side, 0, z), z }
+            let b = Point { x: front_x(side, 1, z + drift), z: z + drift }
+            dig_path(l, mut s, side, a, b, CONNECTING)
+            let deep = z + drift + rng.range_f32(8.0, 16.0)
+            if deep < DEEP - 50.0 && deep > 48.0 {
+                dig_path(l, mut s, side, Point { x: front_x(side, 1, deep), z: deep }, Point { x: front_x(side, 2, deep + drift), z: deep + drift }, CONNECTING)
+            }
+            // A sap creeps out towards the enemy and ends in a listening post.
+            if rng.below(2) == 0 {
+                let out = z + rng.range_f32(12.0, 20.0)
+                let x = front_x(side, 0, out)
+                dig_path(l, mut s, side, Point { x, z: out }, Point { x: x - side * rng.range_f32(12.0, 19.0), z: out + 3.0 }, SAP)
+            }
+            // Gun pits stand behind the second line, dugouts open off the back of both.
+            let gun_z = z + rng.range_f32(4.0, 24.0)
+            let gun_x = front_x(side, 1, gun_z) + side * rng.range_f32(14.0, 20.0)
+            if !l.road_near(gun_x, gun_z, 9.0) && to_rim(gun_x, gun_z) > 16.0 { props.push(Prop { kind: GUN_PIT, x: gun_x, z: gun_z, angle: if flank == 0 { 0.0 } else { 3.14159 }, size: 3.6 }) }
+            z += rng.range_f32(38.0, 52.0)
+        }
+        // The wire: two belts in front of the front line.
+        for belt in 0..2u32 {
+            let first = s.points.len().to_u32()
+            let at: f32 = 12.0
+            while at < DEEP - 12.0 {
+                let x = front_x(side, 0, at) - side * (13.0 + belt.to_f32() * 6.0 + 3.0 * std.f32.sin(at / 13.0 + belt.to_f32() * 2.0))
+                let gap = to_rim(x, at) < 10.0 || l.road_near(x, at, 5.0) || noise(at / 17.0, belt.to_f32() * 7.0 + side, l.seed + 141) > 0.76 || l.kind[cell_of(x, at)] == STREAM
+                if gap {
+                    close_wire(mut s, first)
+                    first = s.points.len().to_u32()
+                } else { s.points.push(Point { x, z: at }) }
+                at += 4.0
+            }
+            close_wire(mut s, first)
+        }
+    }
+    s
+}
+
+priv fn close_wire(mut s: Lines, first: u32) {
+    let count = s.points.len().to_u32() - first
+    if count < 2 {
+        s.points.truncate(first.to_u64())
+        return
+    }
+    s.lines.push(Line { kind: WIRE, first, count, half: 0.5, paved: false })
+}
+
+/// Dig them: steep walls, a flat wet floor, a low bank of thrown-up earth on both sides.
+pub fn Land.dig(mut l: Land, s: Lines, mut rng: std.rand.Rng, mut props: Vec<Prop>) {
+    let near: Vec<f32> = Vec.filled(CELLS.to_u64(), 99.0f32)
+    for line in s.lines {
+        if line.kind == WIRE { continue }
+        for k in line.first..line.first + line.count - 1 {
+            let a = s.points[k]
+            let b = s.points[k + 1]
+            let box = around_stretch(a, b, 9.0)
+            for j in box.z0..=box.z1 {
+                for i in box.x0..=box.x1 {
+                    let c = j * W + i
+                    let (x, z) = middle(c)
+                    let (d, _) = from_stretch(x, z, a, b)
+                    near[c] = std.f32.min(near[c], d - line.half)
+                }
+            }
+            if line.kind > SUPPORT { continue }
+            // A dugout behind some of the bays.
+            let long = std.f32.hypot(b.x - a.x, b.z - a.z)
+            if k > line.first && long > 6.0 && rng.below(4) == 0 {
+                let back: f32 = if a.x < strip_x(a.z) { -1.0 } else { 1.0 }
+                props.push(Prop { kind: DUGOUT, x: (a.x + b.x) * 0.5 + back * 1.15, z: (a.z + b.z) * 0.5, angle: if back < 0.0 { 3.14159 } else { 0.0 }, size: 1.0 })
+            }
+        }
+    }
+    for p in props {
+        if p.kind != GUN_PIT { continue }
+        let box = around(p.x, p.z, 13.0)
+        for j in box.z0..=box.z1 {
+            for i in box.x0..=box.x1 {
+                let c = j * W + i
+                let (x, z) = middle(c)
+                near[c] = std.f32.min(near[c], std.f32.hypot(x - p.x, z - p.z) - p.size)
+            }
+        }
+    }
+    for c in 0..CELLS {
+        let off = near[c]
+        if off > 8.0 || l.kind[c] == STREAM || l.road[c] > 42 { continue }
+        let (x, z) = middle(c)
+        let deep = std.f32.smoothstep(0.75, -0.1, off)
+        let bank = std.f32.smoothstep(0.5, 1.3, off) * std.f32.smoothstep(4.2, 1.6, off)
+        l.height[c] += (0.42 + 0.3 * noise(x / 1.3, z / 1.3, l.seed + 121)) * bank - TRENCH_DEPTH * deep
+        let ragged = off + (noise(x / 2.3, z / 2.3, l.seed + 131) - 0.5) * 5.0
+        l.grass[c] = byte(l.grass[c].to_f32() / 255.0 * std.f32.smoothstep(1.4, 6.6, ragged))
+        l.wet[c] = std.num.max(l.wet[c], byte(0.8 * std.f32.smoothstep(7.0, 0.5, ragged)))
+        if off < 0.35 { l.kind[c] = TRENCH }
+    }
+}

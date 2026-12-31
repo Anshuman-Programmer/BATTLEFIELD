@@ -1,0 +1,8 @@
+/node_modules
+/dist
+/.tools
+/film
+/shots
+/sim
+/tests
+/scripts

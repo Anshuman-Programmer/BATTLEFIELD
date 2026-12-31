@@ -1,0 +1,171 @@
+/// The whole battlefield, and the clock that drives it.
+namespace battlefield
+
+pub const TICKS_PER_SECOND: u32 = 20
+
+pub struct Field {
+    pub land: Land
+    pub roads: Lines
+    pub trenches: Lines
+    pub town: Town
+    pub props: Vec<Prop>
+    /// Goes up whenever a prop changes, so that the renderer knows to ask again.
+    pub props_changed: u32
+    pub craters: Vec<Crater>
+    /// Marks nobody has asked for yet, and how many were handed out before them.
+    pub tracks: Vec<Track>
+    pub told: u32
+    pub events: Vec<Event>
+    pub rng: std.rand.Rng
+    pub tick: u32
+    /// The armies. None until `deploy`.
+    pub units: Vec<Unit>
+    pub shells: Vec<Shell>
+    pub shots: Vec<Shot>
+    /// Ways west on foot and by tank, then the same two ways east.
+    pub flows: Vec<Flow>
+    pub crowd: Crowd
+    /// The living by squares of sixteen metres, humans first and then robots: whom a gun or a shell can reach.
+    pub ranks: Crowd
+    /// Which units are tanks.
+    pub tanks: Vec<u32>
+    /// How many of the flows must be worked out again.
+    pub stale: u32
+    /// Humans and robots lost so far, and robots that broke through.
+    pub lost: [u32; 2]
+    pub broken: u32
+    /// Bombers, the seconds until the next flight, and how many flights there were.
+    pub planes: Vec<Plane>
+    pub raid: f32
+    pub flights: u32
+    /// For every square metre: which house stands there. `NO_HOME` for none.
+    pub homes: Vec<u16>
+}
+
+pub fn Field.new(seed: u32) -> Field {
+    let rng = std.rand.seeded(seed.to_u64())
+    let land = Land.new(seed)
+    let roads = lay_roads(seed)
+    land.build_roads(roads)
+    for i in 0..BRIDGES { land.set_bridge(bridge_at(i)) }
+    let town = build_town(mut land, roads, mut rng)
+    let props: Vec<Prop> = []
+    let trenches = lay_trenches(land, mut rng, mut props)
+    land.dig(trenches, mut rng, mut props)
+    build_farms(mut land, mut town, mut rng)
+    let craters = old_shelling(mut land, mut rng)
+    let tracks = old_traffic(mut land, roads, props, mut rng)
+    puddles(mut land, mut rng)
+    pitch_camps(mut land, mut rng, mut props)
+    plant(land, roads, town, mut rng, mut props)
+    land.dirty.clear()
+    let homes = town.homes()
+    Field { homes, land, roads, trenches, town, props, props_changed: 0, craters, tracks, told: 0, events: [], rng, tick: 0, units: [], shells: [], shots: [], flows: [], crowd: Crowd { head: Vec.filled(CROWD_SQUARES, NOBODY), next: [] }, ranks: Crowd { head: Vec.filled(RANK_SQUARES, NOBODY), next: [] }, tanks: [], stale: 0, lost: [0, 0], broken: 0, planes: [], raid: 6.0, flights: 0 }
+}
+
+/// The deck of a bridge carries people over the water; the bed below stays as it is.
+pub fn Land.set_bridge(mut l: Land, b: Bridge) {
+    let (s, c) = std.f32.sin_cos(b.angle)
+    let box = around(b.x, b.z, b.half + 2.0)
+    for j in box.z0..=box.z1 {
+        for i in box.x0..=box.x1 {
+            let k = j * W + i
+            let (x, z) = middle(k)
+            let u = (x - b.x) * c + (z - b.z) * s
+            let v = (z - b.z) * c - (x - b.x) * s
+            if std.f32.abs(u) <= b.half && std.f32.abs(v) <= b.side { l.kind[k] = BRIDGE }
+        }
+    }
+}
+
+pub fn Field.step(mut f: Field) {
+    f.tick += 1
+    f.land.seep(mut f.craters, f.tick)
+    f.fight()
+    f.land.report_worn(f.tick)
+}
+
+/// A shell lands. `r` is the radius of the crater it leaves in open ground.
+pub fn Field.explode(mut f: Field, x: f32, z: f32, r: f32) { f.burst(x, z, r, 1.0) }
+
+/// The same, with only a part of the harm to houses: `toll` 0 to 1.
+pub fn Field.burst(mut f: Field, x: f32, z: f32, r: f32, toll: f32) { f.strike(x, 0.0, z, r, toll) }
+
+/// A shell goes off `up` metres above the ground: 0 when it falls to the ground, more against a wall.
+pub fn Field.strike(mut f: Field, x: f32, up: f32, z: f32, r: f32, toll: f32) {
+    let c = cell_of(x, z)
+    let wet = f.land.wet[c].to_f32() / 255.0
+    let y = f.land.at(x, z) + f.land.water[c] + up
+    // Against a wall it throws bricks and plaster about, not mud: the wetness says so with -1.
+    f.events.push(Event { kind: 0, x, z, y, size: r, wet: if up > 0.0 { -1.0 } else { wet } })
+    // Water in craters this one breaks into runs down into the new hole.
+    for i in 0..f.craters.len() {
+        let old = f.craters[i]
+        if std.f32.hypot(old.x - x, old.z - z) < old.r * 0.7 + r {
+            old.level = std.f32.min(old.level, f.land.at(old.x, old.z) + 0.1)
+            f.craters[i] = old
+        }
+    }
+    let hole = f.land.crater(x, z, r, 0.0)
+    // Old ones have long filled up and need no more watching: new ones take their place.
+    if f.craters.len() < 6000 { f.craters.push(hole) } else { f.craters[(f.tick % 6000).to_u64()] = hole }
+    for i in 0..f.town.buildings.len() {
+        let b = f.town.buildings[i]
+        let off = std.f32.max(b.outside(x, z), 0.0)
+        // Small shells scratch a house, big ones wreck it.
+        let hit = toll * r * 26.0 * std.f32.clamp(r * 0.4, 0.08, 1.0) * std.f32.clamp(r - 1.1, 0.12, 1.0) * std.f32.max(1.0 - off / (r * 2.4), 0.0)
+        if hit <= 0.0 || b.stage == COLLAPSED { continue }
+        f.batter(i, hit)
+    }
+    let changed = false
+    for i in 0..f.props.len() {
+        let q = f.props[i]
+        if std.f32.hypot(q.x - x, q.z - z) > r * 1.5 { continue }
+        let next = match q.kind {
+            TREE | FIR | POLE => STUMP
+            FENCE => BROKEN_FENCE
+            TENT | DEPOT | TOWER => WRECKAGE
+            k => k
+        }
+        if next != q.kind {
+            // Nobody has to walk round it any more.
+            if next == WRECKAGE { f.land.block(q, OPEN) }
+            q.kind = next
+            f.props[i] = q
+            changed = true
+        }
+    }
+    if changed { f.props_changed += 1 }
+    f.blast(x, z, r)
+}
+
+/// Take `hit` from the strength of a house, and let it break when enough is gone.
+pub fn Field.batter(mut f: Field, i: u64, hit: f32) {
+    let b = f.town.buildings[i]
+    b.health = std.f32.max(b.health - hit, 0.0)
+    // However big the shell, a building goes down one stage at a time.
+    b.health = std.f32.max(b.health, least_after(b.stage) * b.strength)
+    let stage = stage_of(b.health / b.strength)
+    if stage > b.stage {
+        b.stage = stage
+        f.events.push(Event { kind: stage, x: b.x, z: b.z, y: b.base, size: std.f32.hypot(b.hw, b.hd), wet: 0.2 })
+        if stage == COLLAPSED {
+            f.land.collapse(b)
+            f.stale = 4
+        }
+    }
+    f.town.buildings[i] = b
+}
+
+/// A number that is the same only for the same field.
+@overflow(wrap)
+pub fn Field.fingerprint(f: Field) -> u32 {
+    let h: u32 = 2_166_136_261
+    for c in 0..CELLS {
+        h = (h ^ std.f32.to_bits(f.land.height[c])) * 16_777_619u32
+        h = (h ^ std.f32.to_bits(f.land.water[c])) * 16_777_619u32
+        h = (h ^ (f.land.wet[c].to_u32() + f.land.grass[c].to_u32() * 256 + f.land.damage[c].to_u32() * 65_536)) * 16_777_619u32
+    }
+    for b in f.town.buildings { h = (h ^ std.f32.to_bits(b.health)) * 16_777_619u32 }
+    h
+}

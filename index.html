@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Battlefield</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body class="waiting">
+    <canvas id="field" aria-label="A wet battlefield with trenches, a ruined town and a river. Scroll to zoom, drag to move, right-drag to turn."></canvas>
+    <div id="loading" role="status"><h1>Battlefield</h1><p id="progress">Digging the trenches</p><div class="bar"><span></span></div></div>
+    <dl id="ground" class="hud plate" hidden>
+      <div id="what"></div>
+      <div><dt>wetness</dt><dd id="wet"></dd></div>
+      <div><dt>grass</dt><dd id="grass"></dd></div>
+      <div><dt>damage</dt><dd id="damage"></dd></div>
+      <div><dt>soldier</dt><dd id="soldier"></dd></div>
+      <div><dt>tank</dt><dd id="tank"></dd></div>
+      <div><dt>sight</dt><dd id="sight"></dd></div>
+    </dl>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

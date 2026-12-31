@@ -1,0 +1,597 @@
+/// The rules of the ground, checked on small pieces of land and on the whole field.
+namespace battlefield
+
+/// A flat field of one kind of ground, without the cost of making a real one.
+priv fn plain(wet: u8, grass: u8) -> Land {
+    let n = CELLS.to_u64()
+    Land {
+        height: Vec.filled(n, 0.0f32), water: Vec.filled(n, 0.0f32), wet: Vec.filled(n, wet), grass: Vec.filled(n, grass)
+        damage: Vec.filled(n, 0u8), kind: Vec.filled(n, OPEN), road: Vec.filled(n, 0u8), seed: 1, dirty: [], worn: Vec.filled((WORN_WIDE * WORN_DEEP).to_u64(), 0u8)
+    }
+}
+
+priv fn mover(kind: u32, x: f32) -> Mover { Mover { kind, x, z: 100.0, sink: 0.0, stuck: false, trail: 0.0 } }
+
+test "mud slows soldiers and roads are faster but exposed" {
+    let l = plain(230, 0)
+    let dry = plain(60, 220)
+    let mud = l.speed(SOLDIER, 50.0, 50.0)
+    let grass = dry.speed(SOLDIER, 50.0, 50.0)
+    dry.kind[cell_of(50.0, 50.0)] = ROAD
+    let road = dry.speed(SOLDIER, 50.0, 50.0)
+    assert mud < grass * 0.6
+    assert road > grass * 1.15
+    let open = plain(60, 220)
+    assert dry.exposure(50.0, 50.0) > open.exposure(50.0, 50.0)
+    dry.kind[cell_of(50.0, 50.0)] = TRENCH
+    assert dry.exposure(50.0, 50.0) < 0.2
+}
+
+test "a tank sinks in deep mud and engineers free it" {
+    let l = plain(250, 0)
+    let tracks: Vec<Track> = []
+    let tank = mover(TANK, 100.0)
+    let steps: u32 = 0
+    while !tank.stuck && steps < 4000 {
+        l.advance(mut tracks, mut tank, 1.0, 0.0, 0.05)
+        steps += 1
+    }
+    assert tank.stuck
+    let before = tank.x
+    assert l.advance(mut tracks, mut tank, 1.0, 0.0, 0.05) == 0.0
+    assert tank.x == before
+    // Soldiers cannot help, nor engineers who are too far away.
+    dig_out(mut tank, [mover(SOLDIER, before), mover(ENGINEER, before + 30.0)], 60.0)
+    assert tank.stuck
+    let crew = [mover(ENGINEER, before + 2.0), mover(ENGINEER, before - 2.0), mover(ENGINEER, before + 3.0), mover(ENGINEER, before)]
+    let seconds: f32 = 0.0
+    while tank.stuck && seconds < 60.0 {
+        dig_out(mut tank, crew, 0.05)
+        seconds += 0.05
+    }
+    assert !tank.stuck && seconds > 10.0 && seconds < 20.0
+}
+
+test "a tank does not sink on grass or on a road" {
+    let l = plain(80, 255)
+    let tracks: Vec<Track> = []
+    let tank = mover(TANK, 100.0)
+    for _ in 0..800u32 { l.advance(mut tracks, mut tank, 1.0, 0.0, 0.05) }
+    assert !tank.stuck && tank.sink == 0.0 && tank.x > 250.0
+}
+
+test "traffic wears grass down to mud and leaves tracks" {
+    let l = plain(120, 255)
+    let tracks: Vec<Track> = []
+    let c = cell_of(120.0, 101.2)
+    let before = l.mud(c)
+    for k in 0..8u32 {
+        // No two start from quite the same place.
+        let tank = mover(TANK, 110.0 + k.to_f32() * 0.07)
+        while tank.x < 130.0 { l.advance(mut tracks, mut tank, 1.0, 0.0, 0.05) }
+    }
+    assert l.grass[c] < 40
+    assert l.mud(c) > before + 0.1
+    assert tracks.len() > 50
+}
+
+test "hills give longer sight and range" {
+    let l = plain(60, 220)
+    for j in 80..120u32 { for i in 80..120u32 { l.height[j * W + i] = 24.0 } }
+    assert l.sight(50.0, 50.0) > l.sight(150.0, 150.0) + 80.0
+    assert l.reach(50.0, 50.0) > l.reach(150.0, 150.0) * 1.3
+    // The hill also hides what is behind it.
+    assert !l.sees(30.0, 50.0, 70.0, 50.0, 1.7)
+    assert l.sees(30.0, 90.0, 70.0, 90.0, 1.7)
+}
+
+test "a bomb leaves a crater that slowly fills with water" {
+    let l = plain(200, 0)
+    let craters: Vec<Crater> = []
+    craters.push(l.crater(200.0, 200.0, 4.0, 0.0))
+    let c = cell_of(200.0, 200.0)
+    assert l.height[c] < -1.0
+    assert l.damage[c] == 255
+    assert l.water[c] < 0.05
+    for t in 0..600u32 { l.seep(mut craters, t) }
+    let half = l.water[c]
+    assert half > 0.15
+    for t in 600..6000u32 { l.seep(mut craters, t) }
+    assert l.water[c] > half
+    // It never runs over the rim.
+    assert l.height[c] + l.water[c] < 0.1
+    let far = cell_of(210.0, 200.0)
+    assert l.water[far] == 0.0
+}
+
+test "the field has a town, six villages, farms and camps, and somewhere to fight from" {
+    let f = Field.new(7)
+    let homes = f.town.buildings
+    let churches: u32 = 0
+    let farms: u32 = 0
+    let town: u32 = 0
+    for b in homes {
+        if b.kind == CHURCH { churches += 1 }
+        if b.kind == FARMHOUSE { farms += 1 }
+        if b.kind < FARMHOUSE { town += 1 }
+    }
+    // One in the town and one in each of the eight larger villages.
+    assert churches == 9
+    assert farms >= 44
+    assert town >= TOWN + 260
+    // Every village has filled up, and stands where it should.
+    for v in VILLAGES {
+        let here: u32 = 0
+        for b in homes {
+            if b.x > v.x0 + EAST - 12.0 && b.x < v.x1 + EAST + 12.0 && b.z > v.z0 + SOUTH - 12.0 && b.z < v.z1 + SOUTH + 12.0 { here += 1 }
+        }
+        assert here >= v.houses
+    }
+    let tents: u32 = 0
+    let towers: u32 = 0
+    let stars: u32 = 0
+    for p in f.props {
+        if p.kind == TENT { tents += 1 }
+        if p.kind == TOWER { towers += 1 }
+        if p.kind == HEDGEHOG { stars += 1 }
+        if p.kind == TENT || p.kind == TOWER || p.kind == DEPOT { assert f.land.speed(TANK, p.x, p.z) == 0.0 }
+    }
+    assert tents > 100
+    assert towers >= 12
+    assert stars > 80
+    // Buildings that stand can be fired from; heaps cannot, and they stop a tank.
+    for i in 0..homes.len().to_u32() {
+        let b = homes[i]
+        let n = f.town.posts(i).len()
+        if b.stage == COLLAPSED { assert n == 0 } else { assert n >= 3 }
+        assert f.land.speed(TANK, b.x, b.z) == 0.0
+        assert f.land.speed(SOLDIER, b.x, b.z) > 0.0
+    }
+    // Nothing is dug through a building, and the bridges can be crossed.
+    for k in 0..BRIDGES {
+        let br = bridge_at(k)
+        assert f.land.speed(SOLDIER, br.x, br.z) > 2.0
+        assert f.land.speed(TANK, br.x, br.z) > 4.0
+    }
+}
+
+test "a building breaks in stages, never backwards, and ends as rubble" {
+    let f = Field.new(3)
+    let pick: u64 = 0
+    while f.town.buildings[pick].stage != WHOLE { pick += 1 }
+    let b = f.town.buildings[pick]
+    let last = b.stage
+    let seen: u32 = 1
+    let shells: u32 = 0
+    while f.town.buildings[pick].stage != COLLAPSED && shells < 400 {
+        // A metre outside its end wall, whichever way it is turned.
+        let (x, z) = b.place(b.hw + 1.0, 0.0)
+        f.explode(x, z, 2.0)
+        let stage = f.town.buildings[pick].stage
+        assert stage >= last
+        if stage > last { seen += 1 }
+        last = stage
+        shells += 1
+    }
+    assert last == COLLAPSED
+    assert seen == 5
+    assert f.land.kind[cell_of(b.x, b.z)] == RUBBLE
+    assert f.land.exposure(b.x, b.z) < 0.5
+    assert f.land.speed(TANK, b.x, b.z) == 0.0
+}
+
+test "big buildings of every kind stand in the town and the villages, and break in the same stages" {
+    let f = Field.new(7)
+    let count: [u32; 14] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let last: [u32; 14] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let all: u32 = 0
+    for i in 0..f.town.buildings.len().to_u32() {
+        let b = f.town.buildings[i]
+        count[b.kind.to_u64()] += 1
+        if b.kind < TOWN_HALL || b.kind >= FARMHOUSE { continue }
+        last[b.kind.to_u64()] = i
+        all += 1
+        // Much bigger and stronger than the largest house, with windows to fire from on all sides.
+        let tall: f32 = 0.0
+        for k in 0..b.wings { tall = std.f32.max(tall, f.town.wings[b.first_wing + k].tall) }
+        assert b.hw * b.hd > 6.5 * 5.0 * 1.8
+        assert tall >= 10.5
+        assert b.strength > 2.0 * (60.0 + 6.5 * 5.0 * 3.75)
+        let sides: [u32; 4] = [0, 0, 0, 0]
+        for k in b.first_opening..b.first_opening + b.openings { sides[f.town.openings[k].side.to_u64()] += 1 }
+        for n in sides { assert n >= 2 }
+        assert f.town.posts(i).len() >= 20
+    }
+    // Eleven in the town and twelve in the villages.
+    assert all >= 21 && all <= 23
+    for kind in TOWN_HALL..FARMHOUSE {
+        assert count[kind.to_u64()] >= 1
+        let i = last[kind.to_u64()].to_u64()
+        let b = f.town.buildings[i]
+        let stage = b.stage
+        let shells: u32 = 0
+        while stage != COLLAPSED && shells < 60 {
+            f.explode(b.x, b.z, 4.0)
+            let next = f.town.buildings[i].stage
+            assert next == stage || next == stage + 1
+            stage = next
+            shells += 1
+        }
+        assert stage == COLLAPSED
+        // They take more than a house does, which is down after four.
+        assert shells >= 5 || b.stage > WHOLE
+        assert f.town.posts(i.to_u32()).len() == 0
+        assert f.land.kind[cell_of(b.x, b.z)] == RUBBLE
+    }
+}
+
+test "every place reaches its number, with lanes between the rows and the streets free" {
+    for seed in [1u32, 2u32, 7u32, 16u32] {
+        let f = Field.new(seed)
+        let homes = f.town.buildings
+        for v in VILLAGES {
+            let here: u32 = 0
+            for b in homes { if b.kind < FARMHOUSE && b.x > v.x0 + EAST - 12.0 && b.x < v.x1 + EAST + 12.0 && b.z > v.z0 + SOUTH - 12.0 && b.z < v.z1 + SOUTH + 12.0 { here += 1 } }
+            assert here >= v.houses
+        }
+        // The town is built first; the villages lie well away from it.
+        for i in 0..TOWN { assert std.f32.abs(homes[i].z - SOUTH - 197.0) < 160.0 && std.f32.abs(homes[i].x - strip_x(homes[i].z)) < strip_half(homes[i].z) }
+        for a in 0..homes.len() {
+            let b = homes[a]
+            if b.kind >= FARMHOUSE { continue }
+            let row: Vec<u64> = [a]
+            let next: u64 = 0
+            for i in 0..homes.len() {
+                let o = homes[i]
+                if i == a || o.kind >= FARMHOUSE || std.f32.hypot(o.x - b.x, o.z - b.z) > 60.0 { continue }
+                let gap = b.apart(o)
+                assert gap >= 1.6
+                if gap < 5.5 { assert b.kind == HOUSE && o.kind == HOUSE }
+            }
+            // Everything that hangs together without room for a tank between: three in a row at most, then a lane.
+            while next < row.len() {
+                let o = homes[row[next]]
+                next += 1
+                for i in 0..homes.len() { if homes[i].kind < FARMHOUSE && std.f32.hypot(homes[i].x - o.x, homes[i].z - o.z) < 60.0 && !row.contains(i) && o.apart(homes[i]) < 5.5 { row.push(i) } }
+            }
+            assert row.len() <= 3
+        }
+        for line in f.roads.lines {
+            if line.kind > STREET { continue }
+            for k in line.first..line.first + line.count {
+                let p = f.roads.points[k]
+                for b in homes { if std.f32.abs(b.x - p.x) < 40.0 && std.f32.abs(b.z - p.z) < 40.0 { assert b.outside(p.x, p.z) > line.half } }
+            }
+        }
+    }
+}
+
+test "tanks get through the town between the houses, not only along the streets" {
+    let f = Field.new(7)
+    let flow = Flow.new(f.land, TANK, true)
+    let open: u32 = 0
+    let lost: u32 = 0
+    let lanes: u32 = 0
+    for j in ((SOUTH + 90.0) * 0.5).to_u32()..((SOUTH + 304.0) * 0.5).to_u32() {
+        for i in 0..FW {
+            let x = i.to_f32() * 2.0 + 1.0
+            let z = j.to_f32() * 2.0 + 1.0
+            if std.f32.abs(x - strip_x(z)) > strip_half(z) - 12.0 { continue }
+            let c = (j * FW + i).to_u64()
+            if flow.cost[c] >= BLOCKED { continue }
+            open += 1
+            let shut = flow.far[c] >= BLOCKED
+            if shut { lost += 1 }
+            // A square with a house close by on two sides and no street near: a lane.
+            let beside: u32 = 0
+            for b in f.town.buildings { if std.f32.abs(b.x - x) < 26.0 && std.f32.abs(b.z - z) < 26.0 && b.outside(x, z) < 5.0 { beside += 1 } }
+            if beside >= 2 && !f.land.road_near(x, z, 3.0) && !shut { lanes += 1 }
+        }
+    }
+    assert open > 5000
+    assert lost * 50 < open
+    assert lanes > 200
+    // Tanks reach all four sides of everything big in the town.
+    for b in f.town.buildings {
+        if b.kind < TOWN_HALL || b.kind >= FARMHOUSE || std.f32.abs(b.z - SOUTH - 197.0) > 125.0 { continue }
+        for side in 0..4u32 {
+            let out: f32 = if side < 2 { 1.0 } else { -1.0 }
+            let (x, z) = if side % 2 == 0 { b.place(0.0, out * (b.hd + 2.8)) } else { b.place(out * (b.hw + 2.8), 0.0) }
+            let near = false
+            for k in 0..9u32 {
+                let i = std.f32.to_u32(x * 0.5) + k % 3 - 1
+                let j = std.f32.to_u32(z * 0.5) + k / 3 - 1
+                if flow.far[(j * FW + i).to_u64()] < BLOCKED { near = true }
+            }
+            assert near
+        }
+    }
+    // Drive through it from the bank of the river to the western edge, a tank every ten metres.
+    let through: u32 = 0
+    for k in 0..20u32 {
+        // From the middle of one square to the middle of the next.
+        let z = SOUTH + 97.0 + k.to_f32() * 10.0
+        let x = std.f32.floor((river_x(z) - 16.0) * 0.5) * 2.0 + 1.0
+        while flow.cost[(std.f32.to_u32(z * 0.5) * FW + std.f32.to_u32(x * 0.5)).to_u64()] >= BLOCKED { x -= 2.0 }
+        let steps: u32 = 0
+        while x > strip_x(z) - strip_half(z) && steps < 400 {
+            let (dx, dz) = flow.way(x, z)
+            x += std.f32.round(dx * 1.2) * 2.0
+            z += std.f32.round(dz * 1.2) * 2.0
+            // A tank is 3.2 metres wide, and nothing touches it on the way.
+            for side in 0..4u32 { assert f.land.open_to(TANK, x + (if side % 2 == 0 { 1.6f32 } else { -1.6f32 }), z + (if side < 2 { 1.6f32 } else { -1.6f32 })) }
+            steps += 1
+        }
+        if steps < 400 { through += 1 }
+    }
+    assert through >= 19
+}
+
+test "the same seed gives the same field" {
+    let a = Field.new(11)
+    let b = Field.new(11)
+    let c = Field.new(12)
+    for f in 0..3u32 {
+        let x = 684.0 + f.to_f32() * 40.0
+        a.explode(x, 684.0, 4.0)
+        b.explode(x, 684.0, 4.0)
+    }
+    for _ in 0..200u32 {
+        a.step()
+        b.step()
+    }
+    assert a.fingerprint() == b.fingerprint()
+    assert a.fingerprint() != c.fingerprint()
+}
+
+test "the same seed gives the same war" {
+    let a = Field.new(5)
+    let b = Field.new(5)
+    a.deploy(5)
+    b.deploy(5)
+    for _ in 0..500u32 {
+        a.step()
+        b.step()
+    }
+    assert a.lost[0] == b.lost[0]
+    assert a.lost[1] == b.lost[1]
+    assert a.lost[0] + a.lost[1] > 0
+    assert a.fingerprint() == b.fingerprint()
+    for i in 0..a.units.len() { assert a.units[i].m.x == b.units[i].m.x }
+}
+
+test "robots leap trenches, nobody walks through a house, and the armies keep apart" {
+    let f = Field.new(7)
+    f.deploy(7)
+    let leaps: u32 = 0
+    // Long enough for companies that wait their turn to reach the first trench.
+    for t in 0..2400u32 {
+        f.step()
+        if t % 10 != 0 { continue }
+        for u in f.units {
+            if u.state == JUMP { leaps += 1 }
+            if u.state == MARCH { assert f.land.kind[cell_of(u.m.x, u.m.z)] != BUILDING }
+        }
+    }
+    assert leaps > 20
+    // From one edge of the field to the other there are robots in every part.
+    for part in 1..23u32 {
+        let here: u32 = 0
+        for u in f.units { if u.army == ROBOTS && u.state != DEAD && std.f32.to_u32(u.m.z / 64.0) == part { here += 1 } }
+        assert here > 10
+    }
+}
+
+test "engineers free a tank that is stuck" {
+    let f = Field.new(7)
+    f.deploy(7)
+    let tank: u64 = 0
+    while f.units[tank].role != ARMOUR || f.units[tank].army != HUMANS { tank += 1 }
+    // Only this tank and one engineer beside it, with no enemy near.
+    let t = f.units[tank]
+    t.m.stuck = true
+    t.m.sink = 0.6
+    let man: u64 = 0
+    while f.units[man].role != SAPPER || f.units[man].army != HUMANS { man += 1 }
+    let s = f.units[man]
+    s.m.x = t.m.x + 5.0
+    s.m.z = t.m.z
+    f.units.clear()
+    f.units.push(t)
+    f.units.push(s)
+    f.raid = 10_000.0
+    let ticks: u32 = 0
+    while f.units[0].m.stuck && ticks < 2400 {
+        f.step()
+        ticks += 1
+    }
+    assert !f.units[0].m.stuck
+}
+
+test "a shell throws those near it up and away, and a falling house kills those inside" {
+    let f = Field.new(7)
+    f.deploy(7)
+    let i: u64 = 0
+    while f.units[i].army != ROBOTS || f.units[i].role != RIFLE || f.units[i].state != MARCH { i += 1 }
+    let u = f.units[i]
+    f.explode(u.m.x - 1.0, u.m.z, 3.0)
+    let hit = f.units[i]
+    assert hit.state == DEAD
+    assert hit.py > 2.0
+    assert hit.px > 1.0
+    let k: u64 = 0
+    while f.units[k].house == NOBODY { k += 1 }
+    let house = f.units[k].house
+    let b = f.town.buildings[house]
+    let shells: u32 = 0
+    while f.town.buildings[house].stage != COLLAPSED && shells < 400 {
+        f.explode(b.x + b.hw + 4.0, b.z, 3.0)
+        shells += 1
+    }
+    assert f.town.buildings[house].stage == COLLAPSED
+    f.step()
+    for o in f.units { if o.house == house { assert o.state == DEAD } }
+}
+
+test "bombers drop a row of bombs on their target and leave" {
+    let f = Field.new(7)
+    f.deploy(7)
+    f.units.clear()
+    f.units.push(recruit(f.land, HUMANS, RIFLE, 20.0, 20.0))
+    f.raid = 10_000.0
+    let before = f.craters.len()
+    f.send_flight(HUMANS, 804.0, 842.0)
+    let bombs: u32 = 0
+    for _ in 0..900u32 {
+        f.step()
+        for s in f.shots { if s.kind == 6 { bombs += 1 } }
+        f.shots.clear()
+    }
+    assert bombs >= 14
+    assert f.craters.len() >= before + 14
+    let near: u32 = 0
+    for i in before..f.craters.len() {
+        let c = f.craters[i]
+        if std.f32.hypot(c.x - 804.0, c.z - 842.0) < 90.0 { near += 1 }
+    }
+    assert near >= 10
+    for p in f.planes { assert p.state == GONE || p.state == WRECK }
+}
+
+test "most of both armies are in the fight, not just standing by" {
+    let f = Field.new(7)
+    f.deploy(7)
+    for _ in 0..600u32 { f.step() }
+    let fired: Vec<bool> = Vec.filled(f.units.len(), false)
+    // They fire in short bursts with long pauses, so it takes a while to see who is at it.
+    let shots: u32 = 0
+    for _ in 0..800u32 {
+        f.shots.clear()
+        f.step()
+        shots += f.shots.len().to_u32()
+        for i in 0..f.units.len() { if f.units[i].kick > 0.7 { fired[i] = true } }
+    }
+    // Forty seconds: a steady crackle, not a storm. Between one and a third and four shots each.
+    assert shots > STRENGTH * 8 / 3
+    assert shots < STRENGTH * 8
+    let count: [u32; 2] = [0, 0]
+    for i in 0..f.units.len() { if fired[i] { count[f.units[i].army.to_u64()] += 1 } }
+    // At least a third of each army.
+    assert count[0] > STRENGTH / 3
+    assert count[1] > STRENGTH / 3
+}
+
+test "whoever takes the place of the fallen comes in from the edge of the map" {
+    let f = Field.new(7)
+    f.deploy(7)
+    // Many fall at once.
+    for i in 0..f.units.len() { if i % 5 == 0 { f.wound(i.to_u32(), 100.0) } }
+    let was = f.units.clone()
+    let came: [u32; 2] = [0, 0]
+    for t in 0..1500u32 {
+        f.step()
+        for i in 0..f.units.len() {
+            let u = f.units[i]
+            let o = was[i]
+            if u.house != NOBODY && o.house == u.house {
+                // The next at the same window, from inside.
+                assert u.m.x == o.m.x && u.m.z == o.m.z
+            } else if o.state == DEAD && u.state != DEAD && u.role != CANNON {
+                assert to_rim(u.m.x, u.m.z) < 46.0
+                assert (u.m.x < WIDE * 0.5) == (u.army == HUMANS)
+                came[u.army.to_u64()] += 1
+            } else if std.f32.hypot(u.m.x - o.m.x, u.m.z - o.m.z) > 2.5 {
+                // Nobody leaps about, but those at the door of their house go in, and drivers turn back.
+                assert u.house != NOBODY || u.wheeled() || (to_rim(u.m.x, u.m.z) < 46.0 && u.m.x > WIDE * 0.5)
+            }
+            was[i] = u
+        }
+    }
+    assert came[0] > 300
+    assert came[1] > 300
+}
+
+test "trucks and jeeps drive along the roads and never through a house" {
+    let f = Field.new(7)
+    f.deploy(7)
+    let kinds: [u32; 4] = [0, 0, 0, 0]
+    for u in f.units { if u.wheeled() { kinds[(u.army * 2 + u.role - TRUCK).to_u64()] += 1 } }
+    for n in kinds { assert n >= 6 }
+    let on: u32 = 0
+    let all: u32 = 0
+    let gone: Vec<f32> = Vec.filled(f.units.len(), 0.0f32)
+    for t in 0..1600u32 {
+        f.step()
+        for i in 0..f.units.len() {
+            let u = f.units[i]
+            if !u.wheeled() || u.state == DEAD { continue }
+            gone[i] = std.f32.max(gone[i], u.walked)
+            if t % 20 != 0 { continue }
+            assert f.land.kind[cell_of(u.m.x, u.m.z)] != BUILDING
+            all += 1
+            if f.land.road_near(u.m.x, u.m.z, 1.5) { on += 1 }
+        }
+    }
+    assert on * 10 > all * 8
+    let far: u32 = 0
+    for g in gone { if g > 100.0 { far += 1 } }
+    assert far >= 20
+}
+
+test "a wall stops bullets, and the house suffers for it" {
+    let f = Field.new(7)
+    f.deploy(7)
+    let walls: u32 = 0
+    let grounds: u32 = 0
+    let all: u32 = 0
+    let through: u32 = 0
+    let before: f32 = 0.0
+    for b in f.town.buildings { before += b.health }
+    for _ in 0..600u32 {
+        f.step()
+        for s in f.shots {
+            if s.kind > 3 { continue }
+            if s.end == 2 { walls += 1 }
+            if s.end == 1 { grounds += 1 }
+            // Nowhere on its way was it well inside a house, but for the ones it was fired from and at.
+            let from = f.homes[plot(s.x0, s.z0)]
+            let into = f.homes[plot(s.x1, s.z1)]
+            let far = std.f32.hypot(s.x1 - s.x0, s.z1 - s.z0)
+            let t: f32 = 1.0
+            let deep: u32 = 0
+            while t < far - 1.0 {
+                let k = t / far
+                let x = std.f32.lerp(s.x0, s.x1, k)
+                let z = std.f32.lerp(s.z0, s.z1, k)
+                t += 0.5
+                if x < 1.0 || z < 1.0 || x > WIDE - 1.0 || z > DEEP - 1.0 { continue }
+                let home = f.homes[plot(x, z)]
+                if home == NO_HOME || home == from || home == into || f.land.kind[cell_of(x, z)] != BUILDING { continue }
+                if f.town.top(home.to_u64(), x, z) > std.f32.lerp(s.y0, s.y1, k) + 0.3 { deep += 1 }
+            }
+            all += 1
+            // A corner may be clipped; a wall may not be passed.
+            if deep > 2 { through += 1 }
+        }
+        f.shots.clear()
+    }
+    assert through == 0
+    assert walls > 100
+    assert grounds > 500
+    let after: f32 = 0.0
+    for b in f.town.buildings { after += b.health }
+    assert after < before
+}
+
+test "a shell flattens a tent, and the ground under it is free again" {
+    let f = Field.new(7)
+    let k: u64 = 0
+    while f.props[k].kind != TENT { k += 1 }
+    let p = f.props[k]
+    assert f.land.speed(SOLDIER, p.x, p.z) >= 0.0 && !f.land.open_to(SOLDIER, p.x, p.z)
+    let before = f.props_changed
+    f.explode(p.x + 3.0, p.z, 3.0)
+    assert f.props[k].kind == WRECKAGE
+    assert f.props_changed > before
+    assert f.land.open_to(SOLDIER, p.x, p.z)
+}

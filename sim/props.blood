@@ -1,0 +1,158 @@
+/// Woods, single trees, hedges, fences, telegraph poles and wrecked railway wagons.
+namespace battlefield
+
+/// Is everything within `r` metres open, dry ground?
+pub fn Land.is_open(l: Land, x: f32, z: f32, r: f32) -> bool {
+    if to_rim(x, z) < 5.0 + r { return false }
+    let box = around(x, z, r)
+    for j in box.z0..=box.z1 {
+        for i in box.x0..=box.x1 {
+            let c = j * W + i
+            if l.kind[c] != OPEN || l.water[c] > 0.02 { return false }
+        }
+    }
+    true
+}
+
+pub fn plant(l: Land, roads: Lines, town: Town, mut rng: std.rand.Rng, mut props: Vec<Prop>) {
+    // Small, open woods, thicker in the middle, each with a lane through it wide enough for a tank.
+    for w in 0..42u32 {
+        let west = w % 2 == 0
+        let cx = if west { rng.range_f32(20.0, 590.0) } else { rng.range_f32(WIDE - 586.0, WIDE - 18.0) }
+        let cz = (w.to_f32() + rng.range_f32(0.1, 0.9)) * DEEP / 42.0
+        let r = rng.range_f32(12.0, 23.0)
+        let firs = rng.range_f32(0.1, 0.85)
+        let lane = rng.range_f32(-0.3, 0.3)
+        for _ in 0..std.f32.to_u32(r * r * 0.17) {
+            let far = std.f32.sqrt(rng.range_f32(0.0, 1.0)) * r
+            let (s, c) = std.f32.sin_cos(rng.range_f32(0.0, 6.2831))
+            let x = cx + c * far * 1.25
+            let z = cz + s * far
+            if !l.is_open(x, z, 1.4) || std.f32.abs(z - cz - (x - cx) * lane) < 4.5 || l.road_near(x, z, 6.0) { continue }
+            let kind = if rng.range_f32(0.0, 1.0) < firs { FIR } else { TREE }
+            props.push(Prop { kind, x, z, angle: rng.range_f32(0.0, 6.28), size: rng.range_f32(0.75, 1.25) })
+        }
+    }
+    // Lone trees in the fields, splintered trunks where the shells fall.
+    for _ in 0..1300u32 {
+        let x = rng.range_f32(8.0, WIDE - 8.0)
+        let z = rng.range_f32(8.0, DEEP - 8.0)
+        if !l.is_open(x, z, 1.2) { continue }
+        let torn = std.f32.abs(x - strip_x(z)) < strip_half(z)
+        if torn { if rng.below(5) < 3 { props.push(Prop { kind: STUMP, x, z, angle: rng.range_f32(0.0, 6.28), size: rng.range_f32(0.7, 1.3) }) } }
+        else if rng.below(7) == 0 { props.push(Prop { kind: TREE, x, z, angle: rng.range_f32(0.0, 6.28), size: rng.range_f32(0.8, 1.35) }) }
+        else { props.push(Prop { kind: BUSH, x, z, angle: rng.range_f32(0.0, 6.28), size: rng.range_f32(0.6, 1.3) }) }
+    }
+    // Hedges and fences divide the fields.
+    for n in 0..320u32 {
+        let west = n % 2 == 0
+        let x = if west { rng.range_f32(12.0, 628.0) } else { rng.range_f32(WIDE - 628.0, WIDE - 14.0) }
+        let z = rng.range_f32(12.0, DEEP - 12.0)
+        let turn = (cloud(x / 160.0, z / 160.0, l.seed + 181, 2) - 0.5) * 1.6 + (if n % 4 < 2 { 1.5707964f32 } else { 0.0f32 })
+        let hedge = rng.below(5) < 3
+        let step: f32 = if hedge { 2.0 } else { 2.6 }
+        let count = std.f32.to_u32(rng.range_f32(38.0, 100.0) / step)
+        run_along(l, mut rng, mut props, x, z, turn, count, hedge)
+    }
+    // Fences round the farmyards.
+    for b in town.buildings {
+        if b.kind != FARMHOUSE { continue }
+        for side in 0..4u32 {
+            let turn = b.angle + side.to_f32() * 1.5707964
+            let (s, c) = std.f32.sin_cos(turn)
+            run_along(l, mut rng, mut props, b.x + s * 25.0 - c * 25.0, b.z - c * 25.0 - s * 25.0, turn, 19, false)
+        }
+    }
+    // Telegraph poles beside the main roads.
+    for line in roads.lines {
+        if line.kind != HIGHWAY { continue }
+        for k in line.first..line.first + line.count - 1 {
+            if (k - line.first) % 6 != 2 { continue }
+            let a = roads.points[k]
+            let b = roads.points[k + 1]
+            let turn = std.f32.atan2(b.z - a.z, b.x - a.x)
+            let x = a.x + std.f32.sin(turn) * (line.half + 1.8)
+            let z = a.z - std.f32.cos(turn) * (line.half + 1.8)
+            if l.is_open(x, z, 0.4) { props.push(Prop { kind: POLE, x, z, angle: turn, size: rng.range_f32(0.0, 1.0) }) }
+        }
+    }
+    for (x, z, turn) in [(372.6f32, 132.0f32, 1.5707964f32), (372.9f32, 119.0f32, 1.55f32), (366.4f32, 141.0f32, 1.68f32), (383.0f32, 73.0f32, 2.25f32), (407.0f32, -76.0f32, 1.63f32), (406.6f32, -67.0f32, 1.72f32), (403.4f32, -24.0f32, 1.8f32)] {
+        props.push(Prop { kind: WAGON, x: x + EAST, z: z + SOUTH, angle: turn, size: rng.range_f32(0.0, 1.0) })
+    }
+}
+
+/// How much room a thing in a camp takes, as half its length and half its width.
+priv fn footprint(kind: u32) -> (f32, f32) { if kind == TENT { (2.8, 2.0) } else if kind == DEPOT { (2.4, 1.6) } else { (1.5, 1.5) } }
+
+/// Mark the ground under something in a camp, so that everybody goes round it, or give it free again.
+pub fn Land.block(mut l: Land, p: Prop, what: u8) {
+    let (long, wide) = footprint(p.kind)
+    let (s, c) = std.f32.sin_cos(p.angle)
+    let box = around(p.x, p.z, long + 1.0)
+    for j in box.z0..=box.z1 {
+        for i in box.x0..=box.x1 {
+            let k = j * W + i
+            let (x, z) = middle(k)
+            let u = (x - p.x) * c + (z - p.z) * s
+            let v = (z - p.z) * c - (x - p.x) * s
+            if std.f32.abs(u) < long && std.f32.abs(v) < wide { l.kind[k] = what }
+        }
+    }
+    l.touch(box)
+}
+
+/// Camps behind the lines, with tents in rows, depots and a tower to look out from; and steel stars before the wire.
+pub fn pitch_camps(mut l: Land, mut rng: std.rand.Rng, mut props: Vec<Prop>) {
+    for n in 0..44u32 {
+        let side: f32 = if n % 2 == 0 { -1.0 } else { 1.0 }
+        for _ in 0..60u32 {
+            let cz = 26.0 + (n / 2).to_f32() * (DEEP - 52.0) / 21.0 + rng.range_f32(-16.0, 16.0)
+            let cx = front_x(side, 2, cz) + side * rng.range_f32(30.0, 400.0)
+            if !l.is_open(cx, cz, 9.0) || l.slope(cx, cz) > 0.3 { continue }
+            let turn = rng.range_f32(-0.4, 0.4)
+            let (s, c) = std.f32.sin_cos(turn)
+            for k in 0..15u32 {
+                let u = ((k % 5).to_f32() - 2.0) * 8.5 + rng.range_f32(-0.5, 0.5)
+                let v = ((k / 5).to_f32() - 1.0) * 9.0 + rng.range_f32(-0.4, 0.4)
+                let kind: u32 = if k == 7 { TOWER } else if k % 5 == 4 || k == 5 { DEPOT } else { TENT }
+                let p = Prop { kind, x: cx + u * c - v * s, z: cz + u * s + v * c, angle: turn + rng.range_f32(-0.06, 0.06) + (if kind == TENT { 1.5707964f32 } else { 0.0f32 }), size: rng.range_f32(0.93, 1.07) }
+                if rng.below(9) == 0 || !l.is_open(p.x, p.z, 3.4) || l.slope(p.x, p.z) > 0.3 { continue }
+                l.block(p, BUILDING)
+                props.push(p)
+            }
+            break
+        }
+    }
+    // Rows of three, wherever the strip can be crossed on wheels or tracks.
+    for flank in 0..2u32 {
+        let side: f32 = if flank == 0 { -1.0 } else { 1.0 }
+        let z: f32 = 14.0
+        while z < DEEP - 14.0 {
+            for k in 0..6u32 {
+                let x = front_x(side, 0, z) - side * (27.0 + (k % 3).to_f32() * 3.4 + rng.range_f32(-0.6, 0.6))
+                let at = z + k.to_f32() * 2.6
+                if l.is_open(x, at, 1.0) { props.push(Prop { kind: HEDGEHOG, x, z: at, angle: rng.range_f32(0.0, 6.28), size: rng.range_f32(0.85, 1.15) }) }
+            }
+            z += rng.range_f32(20.0, 36.0)
+        }
+    }
+}
+
+/// A row of hedge or fence pieces, with gaps where something is in the way or has gone through.
+priv fn run_along(l: Land, mut rng: std.rand.Rng, mut props: Vec<Prop>, x: f32, z: f32, turn: f32, count: u32, hedge: bool) {
+    let step: f32 = if hedge { 2.0 } else { 2.6 }
+    let (s, c) = std.f32.sin_cos(turn)
+    let missing: u32 = 0
+    for i in 0..count {
+        let px = x + c * step * i.to_f32()
+        let pz = z + s * step * i.to_f32()
+        if missing > 0 {
+            missing -= 1
+            continue
+        }
+        if rng.below(16) == 0 { missing = 1 + rng.below(3).to_u32() }
+        if !l.is_open(px, pz, 1.7) || std.f32.abs(px - strip_x(pz)) < strip_half(pz) + 4.0 { continue }
+        let kind = if hedge { HEDGE } else if rng.below(3) == 0 { BROKEN_FENCE } else { FENCE }
+        props.push(Prop { kind, x: px, z: pz, angle: turn, size: rng.range_f32(0.8, 1.2) })
+    }
+}

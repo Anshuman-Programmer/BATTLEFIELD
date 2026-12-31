@@ -1,0 +1,15 @@
+// Where the time goes until the field can be seen. The browser's own profiler tells, for the page and for its worker.
+import { chromium } from 'playwright-core'
+const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--enable-gpu', '--use-angle=d3d11', '--ignore-gpu-blocklist'] })
+const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } })
+const cdp = await page.context().newCDPSession(page)
+await cdp.send('Profiler.enable'); await cdp.send('Profiler.setSamplingInterval', { interval: 2000 }); await cdp.send('Profiler.start')
+const t = Date.now()
+await page.goto(`http://localhost:${process.env.PORT ?? 5291}/`)
+await page.waitForFunction(() => window.measured?.ready, null, { timeout: 60000 })
+console.log(`ready after ${((Date.now() - t) / 1000).toFixed(1)} s`)
+const { profile } = await cdp.send('Profiler.stop')
+const own = new Map(), at = new Map(profile.nodes.map((n) => [n.id, n]))
+profile.samples.forEach((id, i) => { const n = at.get(id), name = `${n.callFrame.functionName || '(top)'} ${n.callFrame.url.split('/').pop().split('?')[0]}:${n.callFrame.lineNumber + 1}`; own.set(name, (own.get(name) ?? 0) + profile.timeDeltas[i] / 1000) })
+for (const [name, ms] of [...own].sort((a, b) => b[1] - a[1]).slice(0, 16)) console.log(ms.toFixed(0).padStart(6), 'ms', name)
+await browser.close()

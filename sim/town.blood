@@ -1,0 +1,741 @@
+/// The town and the farms. Buildings can be entered, fired from, and broken in stages.
+namespace battlefield
+
+pub const HOUSE: u32 = 0
+pub const CHURCH: u32 = 1
+pub const FACTORY: u32 = 2
+pub const STATION: u32 = 3
+pub const WAREHOUSE: u32 = 4
+/// The big ones, 11 to 34 metres high.
+pub const TOWN_HALL: u32 = 5
+pub const APARTMENTS: u32 = 6
+pub const SCHOOL: u32 = 7
+pub const HOSPITAL: u32 = 8
+pub const HOTEL: u32 = 9
+pub const MILL: u32 = 10
+pub const BREWERY: u32 = 11
+/// Everything from here on stands out in the fields, and nobody defends it.
+pub const FARMHOUSE: u32 = 12
+pub const BARN: u32 = 13
+
+/// Roofs.
+pub const GABLE: u32 = 0
+pub const FLAT: u32 = 1
+pub const SAW: u32 = 2
+pub const SPIRE: u32 = 3
+/// Sloping on all four sides; the same, steep below and nearly flat above.
+pub const HIP: u32 = 4
+pub const MANSARD: u32 = 5
+/// Round blocks: a silo with a pointed lid, and a chimney.
+pub const SILO: u32 = 6
+pub const STACK: u32 = 7
+
+/// The stages a building breaks in.
+pub const WHOLE: u32 = 0
+pub const NO_WINDOWS: u32 = 1
+pub const NO_WALLS: u32 = 2
+pub const NO_ROOF: u32 = 3
+pub const COLLAPSED: u32 = 4
+
+/// Buildings in the town itself, without the villages: as many as fit with lanes for tanks between them, eleven of them big.
+pub const TOWN: u32 = 94
+
+@derive(Copy)
+pub struct Building {
+    pub kind: u32
+    pub x: f32
+    pub z: f32
+    /// Heading of its long side, in radians. The front faces a quarter turn further.
+    pub angle: f32
+    pub hw: f32
+    pub hd: f32
+    /// Level of its ground floor.
+    pub base: f32
+    pub strength: f32
+    pub health: f32
+    pub stage: u32
+    pub first_wing: u32
+    pub wings: u32
+    pub first_opening: u32
+    pub openings: u32
+}
+
+/// One block of a building, in the building's own directions.
+@derive(Copy)
+pub struct Wing {
+    pub u: f32
+    pub v: f32
+    pub hw: f32
+    pub hd: f32
+    /// Height of the walls.
+    pub tall: f32
+    pub floors: u32
+    pub roof: u32
+}
+
+/// A window or a door. Side 0 is the front, 1 the right end, 2 the back, 3 the left end.
+@derive(Copy)
+pub struct Opening {
+    pub wing: u32
+    pub side: u32
+    /// Its middle along the side, the height of its lower edge, its width and its height.
+    pub along: f32
+    pub sill: f32
+    pub wide: f32
+    pub tall: f32
+    pub door: bool
+}
+
+/// A place a soldier can fire from: a window, or the roof.
+@derive(Copy)
+pub struct Post {
+    pub x: f32
+    pub y: f32
+    pub z: f32
+    pub angle: f32
+    pub roof: bool
+}
+
+pub struct Town {
+    pub buildings: Vec<Building>
+    pub wings: Vec<Wing>
+    pub openings: Vec<Opening>
+}
+
+pub fn Building.place(b: Building, u: f32, v: f32) -> (f32, f32) {
+    let (s, c) = std.f32.sin_cos(b.angle)
+    (b.x + u * c - v * s, b.z + u * s + v * c)
+}
+
+/// Metres between the walls of two buildings that do not overlap: the nearest place is always at a corner of one of them.
+pub fn Building.apart(a: Building, b: Building) -> f32 {
+    let near: f32 = 1000.0
+    for k in 0..4u32 {
+        let su: f32 = if k % 2 == 0 { 1.0 } else { -1.0 }
+        let sv: f32 = if k < 2 { 1.0 } else { -1.0 }
+        let (ax, az) = a.place(su * a.hw, sv * a.hd)
+        let (bx, bz) = b.place(su * b.hw, sv * b.hd)
+        near = std.f32.min(near, std.f32.min(b.outside(ax, az), a.outside(bx, bz)))
+    }
+    near
+}
+
+/// How far a point is outside a building's walls; 0 or less inside.
+pub fn Building.outside(b: Building, x: f32, z: f32) -> f32 {
+    let (s, c) = std.f32.sin_cos(b.angle)
+    let dx = x - b.x
+    let dz = z - b.z
+    let u = std.f32.abs(dx * c + dz * s) - b.hw
+    let v = std.f32.abs(dz * c - dx * s) - b.hd
+    if u > 0.0 && v > 0.0 { std.f32.sqrt(u * u + v * v) } else { std.f32.max(u, v) }
+}
+
+priv fn Building.box(b: Building, margin: f32) -> Rect {
+    around(b.x, b.z, std.f32.hypot(b.hw, b.hd) + margin)
+}
+
+/// Is all the ground under it, and `margin` metres round it, open and fairly level: less than `steep` metres from its lowest to its highest place?
+priv fn stands_free(l: Land, b: Building, margin: f32, steep: f32) -> bool {
+    let box = b.box(margin)
+    let low: f32 = 1000.0
+    let high: f32 = -1000.0
+    for j in box.z0..=box.z1 {
+        for i in box.x0..=box.x1 {
+            let c = j * W + i
+            let (x, z) = middle(c)
+            if b.outside(x, z) > margin { continue }
+            if l.kind[c] != OPEN || to_rim(x, z) < 12.0 { return false }
+            low = std.f32.min(low, l.height[c])
+            high = std.f32.max(high, l.height[c])
+        }
+    }
+    // A long building may stand on a slope that would be too much for a house: the ground is levelled for it.
+    high - low < steep + std.f32.max(b.hw - 9.0, 0.0) * 0.15 && low > RIVER + 0.35
+}
+
+/// Is a place in the building's own directions inside this block, or less than `margin` metres from it?
+priv fn Wing.covers(w: Wing, u: f32, v: f32, margin: f32) -> bool { std.f32.abs(u - w.u) <= w.hw + margin && std.f32.abs(v - w.v) <= w.hd + margin }
+
+/// How far the roof rises above the walls, `du` and `dv` metres from the middle of the block.
+priv fn Wing.rise(w: Wing, du: f32, dv: f32) -> f32 {
+    let in = std.f32.min(w.hd - dv, w.hw - du)
+    match w.roof {
+        GABLE => (w.hd - dv) * 0.95
+        SAW => 1.2
+        HIP => in * 0.7
+        MANSARD => if in < 1.2 { in * 2.2 } else { std.f32.min(2.64 + (in - 1.2) * 0.25, 3.4) }
+        SILO => std.f32.max(1.0 - std.f32.hypot(du, dv) / w.hw, 0.0) * 1.8
+        _ => 0.0
+    }
+}
+
+priv fn Town.add(mut t: Town, mut l: Land, plan: Building, wings: [Wing], health: f32) {
+    let b = plan
+    // Public buildings stand a few steps above the street.
+    let plinth: f32 = if b.kind == TOWN_HALL || b.kind == SCHOOL || b.kind == HOSPITAL || b.kind == HOTEL { 0.45 } else { 0.1 }
+    // Nobody gets into a yard with blocks on all four sides; the crook of an L is open ground.
+    let closed = b.kind == APARTMENTS && wings.len() == 4
+    let (s, cs) = std.f32.sin_cos(b.angle)
+    let ground: f32 = 0.0
+    let n: f32 = 0.0
+    let box = b.box(3.5)
+    for j in box.z0..=box.z1 {
+        for i in box.x0..=box.x1 {
+            let c = j * W + i
+            let (x, z) = middle(c)
+            if b.outside(x, z) <= 0.0 {
+                ground += l.height[c]
+                n += 1.0
+            }
+        }
+    }
+    b.base = ground / n + plinth
+    // Level the ground and tread the grass down around it.
+    for j in box.z0..=box.z1 {
+        for i in box.x0..=box.x1 {
+            let c = j * W + i
+            let (x, z) = middle(c)
+            let off = b.outside(x, z)
+            if off > 3.5 { continue }
+            l.height[c] = std.f32.lerp(l.height[c], b.base - plinth, std.f32.smoothstep(3.5, 0.3, off))
+            let ragged = off + (noise(x / 1.6, z / 1.6, l.seed + 151) - 0.5) * 2.4
+            l.grass[c] = byte(l.grass[c].to_f32() / 255.0 * std.f32.smoothstep(0.4, 3.4, ragged))
+            if off > 0.1 { continue }
+            let u = (x - b.x) * cs + (z - b.z) * s
+            let v = (z - b.z) * cs - (x - b.x) * s
+            let built = closed
+            for w in wings { if w.covers(u, v, 0.1) { built = true } }
+            if built {
+                l.kind[c] = BUILDING
+                l.wet[c] = 70
+            }
+        }
+    }
+    b.first_wing = t.wings.len().to_u32()
+    b.wings = wings.len().to_u32()
+    b.first_opening = t.openings.len().to_u32()
+    for k in 0..b.wings {
+        t.wings.push(wings[k])
+        if wings[k].roof < SILO { t.cut_openings(b, wings, k) }
+    }
+    b.openings = t.openings.len().to_u32() - b.first_opening
+    // The more there is of it, the more it takes: 3 for each quarter of a square metre of a house with two floors.
+    b.strength = 60.0
+    for w in wings { b.strength += w.hw * w.hd * (1.5 + w.tall * 0.25) }
+    b.health = b.strength * health
+    b.stage = stage_of(health)
+    t.buildings.push(b)
+    if b.stage == COLLAPSED { l.collapse(b) }
+}
+
+/// The windows of a kind of building: metres from one to the next, height above the floor, width and height.
+priv fn windows_of(kind: u32) -> (f32, f32, f32, f32) {
+    match kind {
+        TOWN_HALL => (3.0, 1.0, 1.5, 2.0)
+        APARTMENTS => (2.5, 1.0, 1.0, 1.5)
+        SCHOOL => (3.0, 1.0, 2.0, 2.0)
+        HOSPITAL => (3.0, 1.0, 1.5, 1.5)
+        HOTEL => (2.5, 1.0, 1.0, 2.0)
+        MILL => (3.5, 1.0, 1.0, 1.5)
+        BREWERY => (3.5, 1.0, 2.0, 2.0)
+        FACTORY | WAREHOUSE => (4.4, 1.5, 2.5, 1.5)
+        _ => (2.7, 1.0, 1.0, 1.5)
+    }
+}
+
+/// Doors stand in the middle of the front of the first block.
+priv fn door_of(kind: u32, gate: bool) -> (f32, f32) {
+    if gate { (3.0, 3.0) } else {
+        match kind {
+            FACTORY | WAREHOUSE | BARN => (3.0, 3.2)
+            CHURCH => (2.0, 3.0)
+            TOWN_HALL | HOTEL | SCHOOL => (2.0, 2.5)
+            HOSPITAL | BREWERY | MILL => (2.0, 2.5)
+            _ => (1.0, 2.0)
+        }
+    }
+}
+
+/// Put an opening where its edges meet the blocks of half a metre the walls are made of.
+priv fn snap(along: f32, wide: f32) -> f32 { std.f32.round((along - wide * 0.5) * 2.0) * 0.5 + wide * 0.5 }
+
+/// Windows at even gaps on every floor, a door in the middle of the front; none where another block stands against the wall.
+priv fn Town.cut_openings(mut t: Town, b: Building, wings: [Wing], wing: u32) {
+    let w = wings[wing]
+    let big = b.kind == FACTORY || b.kind == WAREHOUSE || b.kind == BARN
+    let (every, up, across, high) = windows_of(b.kind)
+    let gate = b.kind == APARTMENTS && wings.len() == 4
+    let step = w.tall / w.floors.to_f32()
+    for side in 0..4u32 {
+        let half = if side % 2 == 0 { w.hw } else { w.hd }
+        let gap: f32 = if b.kind == CHURCH { 4.0 } else if b.kind == BARN { 4.4 } else { every }
+        let n = std.num.max(std.f32.to_u32((half * 2.0 - 1.2) / gap), 1)
+        // The front of a public building has a middle, and the door is in it.
+        if b.kind > WAREHOUSE && b.kind < FARMHOUSE && wing == 0 && n % 2 == 0 { n -= 1 }
+        for floor in 0..w.floors {
+            for i in 0..n {
+                let along = (i.to_f32() + 0.5 - n.to_f32() * 0.5) * gap
+                // Rows of flats have a door to every staircase.
+                let door = floor == 0 && wing == 0 && ((i == n / 2 && (side == 0 || (big && side == 2))) || (b.kind == APARTMENTS && !gate && side == 0 && i % 4 == n / 2 % 4))
+                let (wide, tall) = door_of(b.kind, gate)
+                let sill: f32 = 0.0
+                if !door {
+                    sill = step * floor.to_f32() + up
+                    wide = across
+                    tall = high
+                    if b.kind == CHURCH && wing == 0 {
+                        sill = 2.0
+                        tall = 3.5
+                    } else if b.kind == CHURCH {
+                        if floor + 1 != w.floors && floor != 1 { continue }
+                        wide = if floor + 1 == w.floors { 2.0 } else { 1.0 }
+                        tall = 2.5
+                    } else if b.kind == BARN {
+                        if i % 2 == 1 { continue }
+                        sill = 2.5
+                        tall = 1.0
+                    } else if w.roof == SPIRE && b.kind == TOWN_HALL {
+                        // The clock hangs on the topmost floor.
+                        if floor + 1 == w.floors { continue }
+                        wide = 1.0
+                    } else if b.kind == HOTEL && floor == 0 && side == 0 {
+                        // The dining room.
+                        wide = 1.5
+                    }
+                    if b.kind == APARTMENTS && gate && floor == 0 && side == 0 && wing == 0 && std.f32.abs(along) < 3.0 { continue }
+                }
+                let o = Opening { wing, side, along: snap(if b.kind == CHURCH && wing > 0 { 0.0 } else { along }, wide), sill, wide, tall, door }
+                // A step outside it: is that inside another block?
+                let (u, v) = o.at(w, -0.3)
+                let shut = false
+                for k in 0..wings.len() { if k != wing.to_u64() && wings[k].covers(u, v, 0.2) && sill < wings[k].tall + 0.8 { shut = true } }
+                if !shut { t.openings.push(o) }
+            }
+        }
+    }
+}
+
+/// The middle of an opening in the building's own directions, `inside` metres behind the face of the wall.
+priv fn Opening.at(o: Opening, w: Wing, inside: f32) -> (f32, f32) {
+    let (u, v) = match o.side {
+        0 => (o.along, w.hd - inside)
+        1 => (w.hw - inside, 0.0 - o.along)
+        2 => (0.0 - o.along, inside - w.hd)
+        _ => (inside - w.hw, o.along)
+    }
+    (w.u + u, w.v + v)
+}
+
+pub fn stage_of(left: f32) -> u32 {
+    if left > 0.85 { WHOLE } else if left > 0.6 { NO_WINDOWS } else if left > 0.32 { NO_WALLS } else if left > 0.05 { NO_ROOF } else { COLLAPSED }
+}
+
+/// The least health a building in this stage can be left with by one shell.
+pub fn least_after(stage: u32) -> f32 {
+    if stage == WHOLE { 0.61 } else if stage == NO_WINDOWS { 0.33 } else if stage == NO_WALLS { 0.06 } else { 0.0 }
+}
+
+/// Nothing left standing: a heap that gives cover and that no tank can climb.
+pub fn Land.collapse(mut l: Land, b: Building) {
+    let box = b.box(3.0)
+    for j in box.z0..=box.z1 {
+        for i in box.x0..=box.x1 {
+            let c = j * W + i
+            let (x, z) = middle(c)
+            let off = b.outside(x, z) + (noise(x / 1.5, z / 1.5, l.seed + 161) - 0.5) * 2.0
+            if off > 1.6 { continue }
+            // More comes down with the big ones, and lies higher in the middle.
+            let heap = std.f32.smoothstep(1.6, -2.6, off) * (1.0 + 0.6 * std.f32.smoothstep(-4.0, -9.0, off)) * (0.7 + 1.5 * cloud(x / 3.0, z / 3.0, l.seed + 171, 3))
+            l.height[c] += heap
+            l.water[c] = 0.0
+            l.grass[c] = 0
+            l.damage[c] = 255
+            l.wet[c] = 90
+            if off < 0.6 && l.kind[c] != ROAD { l.kind[c] = RUBBLE }
+        }
+    }
+    l.touch(box)
+}
+
+/// No house on this square metre.
+pub const NO_HOME: u16 = 65_535
+
+/// The square metre a point lies in, for the list `Town.homes` makes.
+@inline
+pub fn plot(x: f32, z: f32) -> u64 { std.f32.to_u64(std.f32.clamp(z, 0.0, DEEP - 1.0)) * std.f32.to_u64(WIDE) + std.f32.to_u64(std.f32.clamp(x, 0.0, WIDE - 1.0)) }
+
+/// Which house stands on each square metre; `NO_HOME` for none.
+pub fn Town.homes(t: Town) -> Vec<u16> {
+    let homes: Vec<u16> = Vec.filled((W * H / 4).to_u64(), NO_HOME)
+    // Where two stand wall to wall, a square belongs to the one it is deepest in.
+    let depth: Vec<f32> = Vec.filled((W * H / 4).to_u64(), 0.75f32)
+    for i in 0..t.buildings.len() {
+        let b = t.buildings[i]
+        let wide = std.f32.hypot(b.hw, b.hd) + 2.0
+        let x1 = std.f32.to_i32(std.f32.min(b.x + wide, WIDE - 1.0))
+        let z1 = std.f32.to_i32(std.f32.min(b.z + wide, DEEP - 1.0))
+        for z in std.f32.to_i32(std.f32.max(b.z - wide, 0.0))..=z1 {
+            for x in std.f32.to_i32(std.f32.max(b.x - wide, 0.0))..=x1 {
+                let at = plot(x.to_f32() + 0.5, z.to_f32() + 0.5)
+                let off = b.outside(x.to_f32() + 0.5, z.to_f32() + 0.5)
+                if off < depth[at] {
+                    depth[at] = off
+                    homes[at] = i.to_u16()
+                }
+            }
+        }
+    }
+    homes
+}
+
+/// How high house `i` still reaches at a point: the slope of the roof, or the broken walls. Far below ground beside it.
+pub fn Town.top(t: Town, i: u64, x: f32, z: f32) -> f32 {
+    let b = t.buildings[i]
+    let top: f32 = -1000.0
+    if b.stage == COLLAPSED { return top }
+    let (s, c) = std.f32.sin_cos(b.angle)
+    let u = (x - b.x) * c + (z - b.z) * s
+    let v = (z - b.z) * c - (x - b.x) * s
+    for k in 0..b.wings {
+        let w = t.wings[b.first_wing + k]
+        let du = std.f32.abs(u - w.u)
+        let dv = std.f32.abs(v - w.v)
+        if du > w.hw || dv > w.hd || (w.roof >= SILO && std.f32.hypot(du, dv) > w.hw) { continue }
+        let tall = if b.stage == NO_ROOF { w.tall * 0.55 } else { w.tall + w.rise(du, dv) }
+        top = std.f32.max(top, b.base + tall)
+    }
+    top
+}
+
+/// Where soldiers can fire from in what is left of a building.
+pub fn Town.posts(t: Town, i: u32) -> Vec<Post> {
+    let b = t.buildings[i]
+    let posts: Vec<Post> = []
+    if b.stage == COLLAPSED { return posts }
+    for k in b.first_opening..b.first_opening + b.openings {
+        let o = t.openings[k]
+        if o.door { continue }
+        let w = t.wings[b.first_wing + o.wing]
+        let (u, v) = o.at(w, 0.6)
+        let (x, z) = b.place(u, v)
+        posts.push(Post { x, y: b.base + o.sill, z, angle: b.angle + 1.5707964 - o.side.to_f32() * 1.5707964, roof: false })
+    }
+    // Two on each roof that is still there.
+    if b.stage < NO_ROOF {
+        for k in 0..b.wings {
+            let w = t.wings[b.first_wing + k]
+            if w.roof == SPIRE || w.roof >= SILO { continue }
+            for end in 0..2u32 {
+                let (x, z) = b.place(w.u + w.hw * (if end == 0 { -0.5f32 } else { 0.5f32 }), w.v)
+                posts.push(Post { x, y: b.base + w.tall + (if w.roof == FLAT { 0.0f32 } else if w.roof >= HIP { w.rise(w.hw * 0.5, 0.0) } else { w.hd * 0.8 }), z, angle: b.angle + 1.5707964, roof: true })
+            }
+        }
+    }
+    posts
+}
+
+priv fn plan(kind: u32, x: f32, z: f32, angle: f32, hw: f32, hd: f32) -> Building {
+    Building { kind, x, z, angle, hw, hd, base: 0.0, strength: 1.0, health: 1.0, stage: 0, first_wing: 0, wings: 0, first_opening: 0, openings: 0 }
+}
+
+priv fn wing(u: f32, v: f32, hw: f32, hd: f32, tall: f32, floors: u32, roof: u32) -> Wing { Wing { u, v, hw, hd, tall, floors, roof } }
+
+/// How much of a building is left when the player first sees it. `worst`: 0 for a town with bad luck, up to
+/// 0.22 for one in the middle of the fighting, below 0 for one the war has mostly passed by.
+priv fn battered(mut rng: std.rand.Rng, worst: f32) -> f32 {
+    let luck = rng.range_f32(0.0, 1.0)
+    if luck < 0.12 + worst * 0.5 { 0.0 } else { std.f32.clamp(luck * 1.05 - worst, 0.1, 1.0) }
+}
+
+/// A town or a village: the part of the map its houses keep to, how many there are, and how it has fared.
+@derive(Copy)
+priv struct Place {
+    x0: f32
+    z0: f32
+    x1: f32
+    z1: f32
+    houses: u32
+    worst: f32
+    /// Between the trenches, whose lines it must leave room for.
+    front: bool
+}
+
+/// The villages, on the map of the heart of the field: north and south of the town, then two behind each army, and
+/// further out the same once more.
+priv const VILLAGES: [Place; 12] = [
+    Place { x0: 296.0, z0: -118.0, x1: 416.0, z1: 14.0, houses: 34, worst: 0.12, front: true }
+    Place { x0: 264.0, z0: 498.0, x1: 530.0, z1: 630.0, houses: 36, worst: 0.12, front: true }
+    Place { x0: 0.0, z0: 170.0, x1: 116.0, z1: 284.0, houses: 24, worst: -0.45, front: false }
+    Place { x0: -20.0, z0: 530.0, x1: 92.0, z1: 628.0, houses: 15, worst: -0.45, front: false }
+    Place { x0: 680.0, z0: 190.0, x1: 790.0, z1: 306.0, houses: 24, worst: -0.3, front: false }
+    Place { x0: 644.0, z0: -104.0, x1: 760.0, z1: -4.0, houses: 15, worst: -0.3, front: false }
+    Place { x0: 290.0, z0: -346.0, x1: 424.0, z1: -236.0, houses: 32, worst: 0.1, front: true }
+    Place { x0: 270.0, z0: 758.0, x1: 530.0, z1: 864.0, houses: 26, worst: 0.12, front: true }
+    Place { x0: -206.0, z0: 176.0, x1: -88.0, z1: 290.0, houses: 22, worst: -0.45, front: false }
+    Place { x0: 858.0, z0: 192.0, x1: 972.0, z1: 306.0, houses: 22, worst: -0.3, front: false }
+    Place { x0: 70.0, z0: -346.0, x1: 186.0, z1: -240.0, houses: 18, worst: -0.45, front: false }
+    Place { x0: 620.0, z0: 758.0, x1: 738.0, z1: 866.0, houses: 18, worst: -0.3, front: false }
+]
+
+/// Put a landmark of the town where it belongs on the map of the heart of the field.
+priv fn landmark(kind: u32, x: f32, z: f32, angle: f32, hw: f32, hd: f32) -> Building { plan(kind, x + EAST, z + SOUTH, angle, hw, hd) }
+
+/// Metres kept free between two rows of houses and round everything big: a tank gets through, and on the squares
+/// of two metres that drivers think in, there is always one with room for it.
+priv const PASSAGE: f32 = 5.6
+/// Metres between two houses of one row.
+priv const ALLEY: f32 = 1.7
+
+/// Houses stand in short rows of two or three, with a lane before the next row.
+priv struct Rows {
+    /// For every building: which row it stands in.
+    row: Vec<u32>
+    /// For every row: how many more it can take.
+    left: Vec<u32>
+}
+
+priv fn Rows.start(mut r: Rows, left: u32) {
+    r.row.push(r.left.len().to_u32())
+    r.left.push(left)
+}
+
+/// A new row.
+priv const NONE_YET: u32 = 65_535
+
+/// Is there room for this building among the others? Answers the row it would join, `NONE_YET` for a row of its own.
+priv fn Town.room(t: Town, r: Rows, b: Building, alone: bool) -> Option<u32> {
+    let row: u32 = NONE_YET
+    for i in 0..t.buildings.len() {
+        let o = t.buildings[i]
+        if std.f32.hypot(o.x - b.x, o.z - b.z) > std.f32.hypot(o.hw, o.hd) + std.f32.hypot(b.hw, b.hd) + PASSAGE { continue }
+        let gap = b.apart(o)
+        if gap >= PASSAGE { continue }
+        let its = r.row[i]
+        if alone || gap < ALLEY || r.left[its] == 0 || (row != NONE_YET && row != its) { return .None }
+        row = its
+    }
+    .Some(row)
+}
+
+/// Something bigger than a house, wherever in a village there is room for it.
+priv fn Town.squeeze_in(mut t: Town, mut l: Land, mut r: Rows, p: Place, mut rng: std.rand.Rng, kind: u32, hw: f32, hd: f32, wings: [Wing], health: f32) {
+    for _ in 0..2000u32 {
+        let x = EAST + rng.range_f32(p.x0 + 18.0, p.x1 - 18.0)
+        let z = SOUTH + rng.range_f32(p.z0 + 14.0, p.z1 - 14.0)
+        if p.front && std.f32.abs(x - strip_x(z)) > strip_half(z) - 34.0 { continue }
+        let b = plan(kind, x, z, rng.range_f32(-0.08, 0.08), hw, hd)
+        // Not lost in the fields: some street must be near.
+        if t.room(r, b, true).is_none() || !stands_free(l, b, 1.0, 3.2) || !l.road_near(x, z, hd + 11.0) { continue }
+        t.add(mut l, b, wings, health)
+        r.start(0)
+        return
+    }
+}
+
+/// How a big building is put together. The front of the first block has the door.
+priv struct Design {
+    kind: u32
+    hw: f32
+    hd: f32
+    wings: Vec<Wing>
+}
+
+/// The big buildings. `form` tells those of one kind apart. Blocks overlap where their roofs should run into each other.
+priv fn design(kind: u32, form: u32) -> Design {
+    match kind {
+        // A clock tower before the middle, lower blocks left and right.
+        TOWN_HALL => Design { kind, hw: 16.0, hd: 8.5, wings: [wing(0.0, 6.0, 2.5, 2.5, 24.0, 6, SPIRE), wing(0.0, -1.0, 7.5, 7.0, 12.0, 3, HIP), wing(11.0, -1.5, 5.0, 6.0, 8.0, 2, HIP), wing(-11.0, -1.5, 5.0, 6.0, 8.0, 2, HIP)] }
+        APARTMENTS => match form {
+            // Four floors in a row, five in a row, an L of five and its mirror image, and four floors round a yard.
+            0 => Design { kind, hw: 14.0, hd: 6.0, wings: [wing(0.0, 0.0, 14.0, 6.0, 12.0, 4, HIP)] }
+            1 => Design { kind, hw: 11.5, hd: 6.5, wings: [wing(0.0, 0.0, 11.5, 6.5, 15.0, 5, MANSARD)] }
+            2 => Design { kind, hw: 13.0, hd: 10.0, wings: [wing(0.0, 4.5, 13.0, 5.5, 15.0, 5, HIP), wing(7.5, -2.5, 5.0, 7.5, 15.0, 5, HIP)] }
+            3 => Design { kind, hw: 13.0, hd: 10.0, wings: [wing(0.0, 4.5, 13.0, 5.5, 15.0, 5, HIP), wing(-7.5, -2.5, 5.0, 7.5, 15.0, 5, HIP)] }
+            _ => Design { kind, hw: 15.0, hd: 14.0, wings: [wing(0.0, 9.0, 15.0, 5.0, 12.0, 4, HIP), wing(0.0, -9.0, 15.0, 5.0, 12.0, 4, HIP), wing(10.5, 0.0, 4.0, 13.5, 12.0, 4, HIP), wing(-10.5, 0.0, 4.0, 13.5, 12.0, 4, HIP)] }
+        }
+        // Long and low, with a taller middle and a block across each end.
+        SCHOOL => Design { kind, hw: 19.0, hd: 8.5, wings: [wing(0.0, 1.5, 4.5, 7.0, 10.5, 3, HIP), wing(0.0, -1.0, 18.5, 5.5, 7.0, 2, HIP), wing(15.0, 0.0, 4.0, 8.0, 7.0, 2, HIP), wing(-15.0, 0.0, 4.0, 8.0, 7.0, 2, HIP)] }
+        // Three wings that reach forward from a long back.
+        HOSPITAL => Design { kind, hw: 18.0, hd: 10.0, wings: [wing(0.0, 1.0, 4.5, 8.0, 15.0, 5, FLAT), wing(0.0, -4.5, 17.5, 5.5, 12.0, 4, FLAT), wing(14.0, 2.5, 4.0, 7.5, 12.0, 4, FLAT), wing(-14.0, 2.5, 4.0, 7.5, 12.0, 4, FLAT)] }
+        // A turret on each corner of the front.
+        HOTEL => Design { kind, hw: 14.5, hd: 8.0, wings: [wing(0.0, -1.0, 13.5, 7.0, 14.0, 4, MANSARD), wing(12.0, 5.5, 2.5, 2.5, 17.5, 5, SPIRE), wing(-12.0, 5.5, 2.5, 2.5, 17.5, 5, SPIRE)] }
+        // Five floors of grain and stones, and four silos beside them.
+        MILL => Design { kind, hw: 13.5, hd: 6.5, wings: [wing(-6.5, 0.0, 7.0, 6.5, 17.5, 5, GABLE), wing(3.75, 3.25, 3.0, 3.0, 15.0, 1, SILO), wing(3.75, -3.25, 3.0, 3.0, 15.0, 1, SILO), wing(10.25, 3.25, 3.0, 3.0, 15.0, 1, SILO), wing(10.25, -3.25, 3.0, 3.0, 15.0, 1, SILO)] }
+        // The brewhouse, the hall for the barrels, and the chimney.
+        _ => Design { kind, hw: 17.0, hd: 10.0, wings: [wing(-8.0, 0.0, 9.0, 10.0, 14.0, 4, FLAT), wing(9.0, 1.5, 8.0, 8.5, 7.0, 2, SAW), wing(9.0, -8.5, 1.5, 1.5, 27.0, 1, STACK)] }
+    }
+}
+
+/// A big building somewhere along a street of this place, its front to the street and with room for a tank all round.
+priv fn Town.stand_along(mut t: Town, mut l: Land, mut r: Rows, roads: Lines, p: Place, mut rng: std.rand.Rng, d: Design, health: f32) {
+    for _ in 0..9000u32 {
+        let line = roads.lines[rng.below(roads.lines.len())]
+        if line.kind > STREET { continue }
+        let k = line.first + rng.below((line.count - 1).to_u64()).to_u32()
+        let a = roads.points[k]
+        let b = roads.points[k + 1]
+        if !p.holds(a, 15.0) { continue }
+        let at = beside_street(d.kind, a, b, rng.below(2) == 0, line.half + rng.range_f32(1.8, 3.2), d.hw, d.hd)
+        if !p.keeps(at) || t.room(r, at, true).is_none() || !stands_free(l, at, 1.0, 3.2) { continue }
+        t.add(mut l, at, d.wings, health)
+        r.start(0)
+        return
+    }
+}
+
+/// Does this bend of a street belong to the place? Between the trenches, `margin` metres stay free for them.
+priv fn Place.holds(p: Place, a: Point, margin: f32) -> bool {
+    a.x >= p.x0 + EAST && a.x <= p.x1 + EAST && a.z >= p.z0 + SOUTH && a.z <= p.z1 + SOUTH && !(p.front && std.f32.abs(a.x - strip_x(a.z)) > strip_half(a.z) - margin)
+}
+
+/// Does it stand within the place, give or take the depth of a yard, and do all its corners stay clear of the trenches?
+priv fn Place.keeps(p: Place, b: Building) -> bool {
+    if b.x < p.x0 + EAST - 11.0 || b.x > p.x1 + EAST + 11.0 || b.z < p.z0 + SOUTH - 11.0 || b.z > p.z1 + SOUTH + 11.0 { return false }
+    if !p.front { return true }
+    for k in 0..4u32 {
+        let (x, z) = b.place(if k % 2 == 0 { b.hw } else { 0.0 - b.hw }, if k < 2 { b.hd } else { 0.0 - b.hd })
+        if std.f32.abs(x - strip_x(z)) > strip_half(z) - 9.5 { return false }
+    }
+    true
+}
+
+/// A building beside the street from `a` to `b`, looking at it, `off` metres from the middle of the street.
+priv fn beside_street(kind: u32, a: Point, b: Point, left: bool, off: f32, hw: f32, hd: f32) -> Building {
+    let heading = std.f32.atan2(b.z - a.z, b.x - a.x)
+    let side: f32 = if left { 1.0 } else { -1.0 }
+    plan(kind, a.x - std.f32.sin(heading) * (off + hd) * side, a.z + std.f32.cos(heading) * (off + hd) * side, heading + (if left { 3.1415927f32 } else { 0.0f32 }), hw, hd)
+}
+
+/// Half a house's length and half its depth, in half metres: the size of the blocks the walls are made of.
+priv fn house_size(mut rng: std.rand.Rng) -> (f32, f32) { (std.f32.round(rng.range_f32(4.0, 6.5) * 2.0) * 0.5, std.f32.round(rng.range_f32(3.6, 4.8) * 2.0) * 0.5) }
+
+/// Houses along the streets, on both sides, until the place has `houses` of them.
+priv fn Town.line_streets(mut t: Town, mut l: Land, mut r: Rows, roads: Lines, p: Place, mut rng: std.rand.Rng, houses: u32) {
+    let full = t.buildings.len().to_u32() + houses
+    let round: u32 = 0
+    while t.buildings.len().to_u32() < full && round < 200 {
+        round += 1
+        for line in roads.lines {
+            if line.kind > STREET { continue }
+            for flank in 0..2u32 {
+                // Go along the street a metre at a time and build wherever there is room.
+                let wait = rng.range_f32(0.0, 9.0)
+                let (hw, hd) = house_size(mut rng)
+                // Whatever is still missing after many rounds has to be small, or dug into a slope.
+                if round > 80 {
+                    hw = 4.0
+                    hd = 3.5
+                }
+                for k in line.first..line.first + line.count - 1 {
+                    let a = roads.points[k]
+                    let b = roads.points[k + 1]
+                    if !p.holds(a, 15.0) { continue }
+                    let long = std.f32.hypot(b.x - a.x, b.z - a.z)
+                    while wait < long && t.buildings.len().to_u32() < full {
+                        let on = wait / long
+                        let from = Point { x: std.f32.lerp(a.x, b.x, on), z: std.f32.lerp(a.z, b.z, on) }
+                        let to = Point { x: from.x + b.x - a.x, z: from.z + b.z - a.z }
+                        wait += 1.0
+                        // When the street itself is full, others stand behind it, across a yard.
+                        let yard: f32 = if round > 8 && rng.below(2) == 0 { rng.range_f32(10.0, if round > 60 { 44.0 } else { 28.0 }) } else { 0.0 }
+                        let h = beside_street(HOUSE, from, to, flank == 0, line.half + rng.range_f32(1.3, 2.4) + yard, hw, hd)
+                        h.angle += rng.range_f32(-0.04, 0.04)
+                        if !p.keeps(h) { continue }
+                        let .Some(row) = t.room(r, h, false) else { continue }
+                        if !stands_free(l, h, 0.9, if round > 40 { 4.8 } else { 3.2 }) { continue }
+                        let floors: u32 = if rng.below(4) == 0 { 3 } else { 2 }
+                        // The south of the town has seen the worst of it.
+                        let health = battered(mut rng, if p.worst == 0.0 { std.f32.smoothstep(150.0, 250.0, h.z - SOUTH) * 0.22 } else { p.worst })
+                        t.add(mut l, h, [wing(0.0, 0.0, hw, hd, floors.to_f32() * 3.0, floors, if rng.below(7) == 0 { FLAT } else { GABLE })], health)
+                        if row == NONE_YET { r.start(if rng.below(3) == 0 { 1 } else { 2 }) } else {
+                            r.row.push(row)
+                            r.left[row] -= 1
+                        }
+                        // At first some gardens stay empty, so that the houses spread over all the streets.
+                        wait += hw * 2.0 + (if round < 4 && rng.below(3) == 0 { rng.range_f32(5.0, 14.0) } else { 0.0 })
+                        let (next_hw, next_hd) = house_size(mut rng)
+                        hw = next_hw
+                        hd = next_hd
+                    }
+                    wait -= long
+                }
+            }
+        }
+    }
+}
+
+/// The big buildings of the town besides the town hall, and those of each village, as kind and form.
+priv const TOWN_BIG: [(u32, u32); 10] = [(HOTEL, 0), (APARTMENTS, 4), (BREWERY, 0), (HOSPITAL, 0), (SCHOOL, 0), (APARTMENTS, 2), (MILL, 0), (APARTMENTS, 3), (APARTMENTS, 0), (APARTMENTS, 1)]
+priv const VILLAGE_BIG: [(u32, u32, u32); 12] = [(0, SCHOOL, 0), (0, APARTMENTS, 2), (1, MILL, 0), (1, APARTMENTS, 0), (2, HOSPITAL, 0), (4, BREWERY, 0), (6, SCHOOL, 0), (6, APARTMENTS, 1), (7, MILL, 0), (7, APARTMENTS, 0), (8, APARTMENTS, 3), (9, HOSPITAL, 0)]
+
+/// How much of a big building is left at the start: they take long to bring down, so none of them lies in ruins yet.
+priv fn weathered(mut rng: std.rand.Rng, worst: f32) -> f32 { std.f32.clamp(rng.range_f32(0.42, 1.05) - worst * 0.5, 0.2, 1.0) }
+
+pub fn build_town(mut l: Land, roads: Lines, mut rng: std.rand.Rng) -> Town {
+    let t = Town { buildings: [], wings: [], openings: [] }
+    let r = Rows { row: [], left: [] }
+    // The landmarks come first, each in its place.
+    t.add(mut l, landmark(CHURCH, 366.5, 209.5, 0.0, 15.0, 5.5), [wing(3.0, 0.0, 12.0, 5.5, 7.5, 1, GABLE), wing(-12.0, 0.0, 3.0, 3.0, 19.0, 4, SPIRE)], 0.55)
+    t.add(mut l, landmark(FACTORY, 318.0, 249.0, 0.03, 16.0, 11.0), [wing(-3.0, 0.0, 13.0, 11.0, 7.0, 2, SAW), wing(13.0, 0.0, 3.0, 7.0, 10.0, 3, FLAT)], 0.5)
+    t.add(mut l, landmark(STATION, 383.0, 128.0, 1.5707964, 17.0, 5.0), [wing(0.0, 0.0, 7.0, 5.0, 7.0, 2, GABLE), wing(12.0, 0.0, 5.0, 4.0, 4.0, 1, GABLE), wing(-12.0, 0.0, 5.0, 4.0, 4.0, 1, GABLE)], 0.7)
+    t.add(mut l, landmark(WAREHOUSE, 355.0, 122.0, 1.5707964, 13.0, 5.5), [wing(0.0, 0.0, 13.0, 5.5, 5.5, 1, GABLE)], 0.5)
+    t.add(mut l, landmark(WAREHOUSE, 403.0, 126.0, 1.5707964, 14.0, 6.0), [wing(0.0, 0.0, 14.0, 6.0, 5.5, 1, GABLE)], 0.25)
+    t.add(mut l, landmark(WAREHOUSE, 489.0, 164.0, 1.62, 12.0, 6.0), [wing(0.0, 0.0, 12.0, 6.0, 5.5, 1, GABLE)], 0.75)
+    t.add(mut l, landmark(WAREHOUSE, 489.0, 224.0, 1.5, 12.0, 6.0), [wing(0.0, 0.0, 12.0, 6.0, 5.5, 1, GABLE)], 0.4)
+    // The town hall looks over the main road at the church.
+    let hall = design(TOWN_HALL, 0)
+    t.add(mut l, landmark(TOWN_HALL, 366.5, 176.5, -0.02, hall.hw, hall.hd), hall.wings, 0.8)
+    for _ in 0..t.buildings.len() { r.start(0) }
+    let town = Place { x0: 0.0, z0: 88.0, x1: 498.0, z1: 306.0, houses: TOWN, worst: 0.0, front: true }
+    for (kind, form) in TOWN_BIG {
+        let left = weathered(mut rng, 0.1)
+        t.stand_along(mut l, mut r, roads, town, mut rng, design(kind, form), left)
+    }
+    t.line_streets(mut l, mut r, roads, town, mut rng, TOWN - t.buildings.len().to_u32())
+    for i in 0..VILLAGES.len() {
+        let p = VILLAGES[i]
+        let health = rng.range_f32(0.4, 0.8) - p.worst * 0.5
+        let big: u32 = 0
+        for (where_to, kind, form) in VILLAGE_BIG {
+            if where_to.to_u64() != i { continue }
+            let left = weathered(mut rng, p.worst)
+            t.stand_along(mut l, mut r, roads, p, mut rng, design(kind, form), left)
+            big += 1
+        }
+        // The larger ones have a church, those at the front something to fight over as well.
+        if p.houses > 20 { t.squeeze_in(mut l, mut r, p, mut rng, CHURCH, 13.0, 5.0, [wing(3.0, 0.0, 10.0, 5.0, 6.5, 1, GABLE), wing(-10.0, 0.0, 3.0, 3.0, 15.0, 4, SPIRE)], health) }
+        if p.front { t.squeeze_in(mut l, mut r, p, mut rng, FACTORY, 13.0, 9.0, [wing(0.0, 0.0, 13.0, 9.0, 7.0, 2, SAW)], health) }
+        t.squeeze_in(mut l, mut r, p, mut rng, WAREHOUSE, 11.0, 5.5, [wing(0.0, 0.0, 11.0, 5.5, 5.5, 1, GABLE)], health)
+        t.line_streets(mut l, mut r, roads, p, mut rng, p.houses - big)
+    }
+    t
+}
+
+/// A farmhouse with a barn or two round a yard, wherever there is room near each place.
+pub fn build_farms(mut l: Land, mut t: Town, mut rng: std.rand.Rng) {
+    let places: [(f32, f32); 48] = [
+        (120.0, 366.0), (134.0, 176.0), (660.0, 196.0), (646.0, 392.0), (208.0, 322.0), (228.0, 126.0), (590.0, 300.0), (586.0, 116.0), (216.0, 452.0), (578.0, 432.0)
+        (160.0, 20.0), (-20.0, 60.0), (-110.0, 160.0), (-100.0, 330.0), (0.0, 470.0), (180.0, 610.0), (650.0, 20.0), (770.0, 90.0), (870.0, 170.0), (760.0, 430.0), (880.0, 440.0), (650.0, 620.0)
+        (190.0, -190.0), (592.0, -195.0), (210.0, 705.0), (585.0, 700.0)
+        (-250.0, 110.0), (-280.0, 330.0), (-200.0, 480.0), (-150.0, -140.0), (-10.0, -200.0), (100.0, -375.0), (230.0, -400.0), (560.0, -400.0), (690.0, -375.0), (720.0, -190.0), (890.0, -190.0)
+        (1040.0, 60.0), (1040.0, 330.0), (930.0, 480.0), (870.0, 670.0), (720.0, 690.0), (570.0, 910.0), (680.0, 910.0), (210.0, 900.0), (100.0, 730.0), (-90.0, 690.0), (-150.0, 640.0)
+    ]
+    for (left, up) in places {
+        let cx = left + EAST
+        let cz = up + SOUTH
+        let turn = rng.range_f32(-0.5, 0.5)
+        let health = rng.range_f32(0.35, 1.0)
+        for part in 0..4u32 {
+            for _ in 0..200u32 {
+                let x = cx + rng.range_f32(-22.0, 22.0)
+                let z = cz + rng.range_f32(-20.0, 20.0)
+                let turned = turn + (if part == 1 { 1.5707964f32 } else { 0.0f32 })
+                let b = if part % 3 == 0 { plan(FARMHOUSE, x, z, turned, 6.0, 4.0) } else { plan(BARN, x, z, turned, if part == 1 { 9.0 } else { 6.0 }, if part == 1 { 5.0 } else { 3.5 }) }
+                if !stands_free(l, b, 3.0, 3.2) { continue }
+                let w = if part % 3 == 0 { wing(0.0, 0.0, b.hw, b.hd, 5.0, 2, GABLE) } else { wing(0.0, 0.0, b.hw, b.hd, 4.5, 1, GABLE) }
+                t.add(mut l, b, [w], std.f32.clamp(health + rng.range_f32(-0.3, 0.2), 0.0, 1.0))
+                break
+            }
+        }
+    }
+}

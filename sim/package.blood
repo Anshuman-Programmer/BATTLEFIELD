@@ -1,0 +1,9 @@
+/// The battlefield simulation. Freestanding: no host access, only its own `bf_*` exports.
+Package {
+    name: "battlefield"
+    version: "0.1.0"
+    toolchain: "0.0.28"
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["bf_*"] }
+}

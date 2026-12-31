@@ -1,0 +1,173 @@
+/// Shells: craters that fill with water, buildings that break in stages, splintered trees.
+namespace battlefield
+
+/// A crater and the water in it.
+@derive(Copy)
+pub struct Crater {
+    pub x: f32
+    pub z: f32
+    pub r: f32
+    /// The lowest ground in it, the present level of its water, and the level it will reach.
+    pub floor: f32
+    pub level: f32
+    pub full: f32
+}
+
+/// Something that happened, for the renderer and for the sound.
+@derive(Copy)
+pub struct Event {
+    /// 0 an explosion, 1 to 4 a building that fell to that stage, 10 a tank or gun that burns, 11 a robot that comes apart.
+    pub kind: u32
+    pub x: f32
+    pub z: f32
+    pub y: f32
+    pub size: f32
+    /// How wet the ground was, 0 to 1.
+    pub wet: f32
+}
+
+/// How fast rain and seepage raise the water in a crater, in metres a second.
+pub const SEEP: f32 = 0.011
+
+/// Blow a hole `r` metres wide into the land. Nothing is dug inside buildings or out of a bridge.
+pub fn Land.crater(mut l: Land, x: f32, z: f32, r: f32, filled: f32) -> Crater {
+    let deep = std.f32.min(r * 0.36, 2.3)
+    let centre = l.at(x, z)
+    let box = around(x, z, r * 1.9)
+    let floor: f32 = 1000.0
+    let brim: f32 = 0.0
+    let brims: f32 = 0.0
+    let soak: f32 = 0.0
+    let cells: f32 = 0.0
+    for j in box.z0..=box.z1 {
+        for i in box.x0..=box.x1 {
+            let c = j * W + i
+            let (px, pz) = middle(c)
+            let wobble = 1.0 + (noise(px / (0.5 * r), pz / (0.5 * r), l.seed + 201) - 0.5) * 0.45
+            let d = std.f32.hypot(px - x, pz - z) / r * wobble
+            if d > 1.9 { continue }
+            let what = l.kind[c]
+            soak += l.wet[c].to_f32()
+            cells += 1.0
+            if what == BUILDING || what == BRIDGE { continue }
+            let bowl = std.f32.max(1.0 - d * d, 0.0)
+            let rim = std.f32.smoothstep(0.75, 1.05, d) * std.f32.smoothstep(1.75, 1.05, d)
+            // Shells even out what was there before: a second one does not double the depth.
+            let was = l.height[c]
+            let dug = was + (centre - was) * bowl * 0.5 - deep * bowl * bowl * (if d < 1.0 { 1.0 } else { 0.0 }) - deep * 0.25 * bowl
+            // Below the river's bed there is only rock, however long they shell the same spot.
+            l.height[c] = std.f32.max(dug + rim * deep * (0.12 + 0.24 * noise(px / 1.1, pz / 1.1, l.seed + 211)), std.f32.min(was, RIVER - 1.8))
+            let hurt = std.f32.smoothstep(1.7, 0.9, d + (noise(px / 1.4, pz / 1.4, l.seed + 221) - 0.5) * 0.7)
+            l.damage[c] = std.num.max(l.damage[c], byte(hurt))
+            // Concrete breaks out in the hole; what is left of the road there is mud.
+            if hurt > 0.45 && l.road[c] > MUD_ROAD { l.road[c] = 60 }
+            l.grass[c] = byte(l.grass[c].to_f32() / 255.0 * (1.0 - hurt))
+            l.wet[c] = std.num.max(l.wet[c], byte(0.72 * hurt))
+            if d < 1.0 {
+                l.water[c] = if what == STREAM { std.f32.max(RIVER - l.height[c], 0.0) } else { 0.0 }
+                floor = std.f32.min(floor, l.height[c])
+            } else if d < 1.25 {
+                brim += l.height[c]
+                brims += 1.0
+            }
+        }
+    }
+    l.touch(box)
+    let rim = if brims > 0.0 { brim / brims } else { centre }
+    let damp = std.f32.smoothstep(40.0, 190.0, soak / std.f32.max(cells, 1.0))
+    if floor > 900.0 { floor = centre }
+    let full = std.f32.max(floor + (rim - floor) * (0.2 + 0.42 * damp), if l.kind[cell_of(x, z)] == STREAM { RIVER } else { floor })
+    let pool = Crater { x, z, r, floor, level: std.f32.lerp(floor, full, filled), full }
+    l.pour(pool)
+    pool
+}
+
+/// Set the water in a crater to its level.
+priv fn Land.pour(mut l: Land, p: Crater) {
+    let box = around(p.x, p.z, p.r)
+    for j in box.z0..=box.z1 {
+        for i in box.x0..=box.x1 {
+            let c = j * W + i
+            let (x, z) = middle(c)
+            if std.f32.hypot(x - p.x, z - p.z) > p.r || l.kind[c] == STREAM || l.kind[c] == BUILDING { continue }
+            let deep = p.level - l.height[c]
+            if deep > l.water[c] { l.water[c] = deep }
+            if deep > -0.12 { l.wet[c] = 250 }
+        }
+    }
+    l.touch(box)
+}
+
+/// Let the craters fill. Each is looked at once every two seconds, a few on every tick.
+pub fn Land.seep(mut l: Land, mut craters: Vec<Crater>, tick: u32) {
+    let n = craters.len().to_u32()
+    let i = tick % 40
+    while i < n {
+        let p = craters[i]
+        if p.level < p.full {
+            p.level = std.f32.min(p.level + SEEP * 2.0, p.full)
+            craters[i] = p
+            l.pour(p)
+        }
+        i += 40
+    }
+}
+
+/// The holes that were there before the player came: most between the lines, some behind them.
+pub fn old_shelling(mut l: Land, mut rng: std.rand.Rng) -> Vec<Crater> {
+    let craters: Vec<Crater> = []
+    let tries: u32 = 0
+    while craters.len() < 2500 && tries < 40_000 {
+        tries += 1
+        let inside = rng.below(100) < 80
+        let z = rng.range_f32(6.0, DEEP - 6.0)
+        let x = if inside { strip_x(z) + strip_half(z) * rng.range_f32(-0.97, 0.97) } else { strip_x(z) + rng.range_f32(-380.0, 380.0) }
+        if to_rim(x, z) < 2.0 { continue }
+        let luck = rng.range_f32(0.0, 1.0)
+        let r = 1.2 + 4.6 * luck * luck * luck + rng.range_f32(0.0, 0.8)
+        let c = cell_of(x, z)
+        // Shells fall in groups, rarely on the roads, and not on what is still in use.
+        if cloud(x / 34.0, z / 34.0, l.seed + 231, 2) < rng.range_f32(0.25, 0.62) { continue }
+        if l.kind[c] != OPEN && rng.below(12) != 0 { continue }
+        if near_kind(l, x, z, r + 1.0, BRIDGE) || near_kind(l, x, z, r * 0.9, BUILDING) || near_kind(l, x, z, r * 0.7, TRENCH) || near_kind(l, x, z, 1.0, RAIL) { continue }
+        craters.push(l.crater(x, z, r, rng.range_f32(0.35, 1.0)))
+    }
+    craters
+}
+
+pub fn near_kind(l: Land, x: f32, z: f32, r: f32, kind: u8) -> bool {
+    let box = around(x, z, r)
+    for j in box.z0..=box.z1 {
+        for i in box.x0..=box.x1 { if l.kind[j * W + i] == kind { return true } }
+    }
+    false
+}
+
+/// Rain left in every hollow of the soft, flat places.
+pub fn puddles(mut l: Land, mut rng: std.rand.Rng) {
+    let made: u32 = 0
+    let tries: u32 = 0
+    while made < 4200 && tries < 160_000 {
+        tries += 1
+        let x = rng.range_f32(4.0, WIDE - 4.0)
+        let z = rng.range_f32(4.0, DEEP - 4.0)
+        let c = cell_of(x, z)
+        if to_rim(x, z) < 1.0 || l.wet[c] < 160 || l.kind[c] > TRENCH || l.water[c] > 0.0 || l.slope(x, z) > 0.12 { continue }
+        let r = rng.range_f32(0.6, 1.5) + (if rng.below(6) == 0 { rng.range_f32(0.5, 2.2) } else { 0.0f32 })
+        let level = l.at(x, z) - 0.02
+        let box = around(x, z, r * 1.5)
+        for j in box.z0..=box.z1 {
+            for i in box.x0..=box.x1 {
+                let k = j * W + i
+                let (px, pz) = middle(k)
+                let d = std.f32.hypot(px - x, pz - z) / r + (noise(px / 1.1, pz / 1.1, l.seed + 241) - 0.5) * 0.9
+                if d > 1.0 || l.kind[k] == BUILDING || l.kind[k] == STREAM { continue }
+                l.height[k] = std.f32.min(l.height[k], level - 0.17 * (1.0 - d * d))
+                l.water[k] = std.f32.max(l.water[k], level - l.height[k])
+                l.wet[k] = 255
+                l.grass[k] = l.grass[k] / 3
+            }
+        }
+        made += 1
+    }
+}

@@ -1,0 +1,122 @@
+/// The way across the field: for every square of two metres, how long it takes to reach the enemy.
+/// Roads, bridges, mud, water and houses all count, so tanks find the roads by themselves.
+namespace battlefield
+
+pub const FW: u32 = W / 4
+pub const FH: u32 = H / 4
+priv const BLOCKED: f32 = 9000.0
+priv const FAR: f32 = 1_000_000.0
+
+pub struct Flow {
+    pub kind: u32
+    /// Towards the human side in the west, or towards the robots in the east.
+    pub west: bool
+    pub cost: Vec<f32>
+    pub far: Vec<f32>
+    /// The next map while it is being worked out, a little each tick: rows surveyed, then sweeps done.
+    pub draft: Vec<f32>
+    pub row: u32
+    pub sweeps: u32
+}
+
+/// Can somebody of this kind stand here? On foot one goes round a house, not through its walls.
+pub fn Land.open_to(l: Land, kind: u32, x: f32, z: f32) -> bool {
+    if to_rim(x, z) < 1.0 { return false }
+    let what = l.kind[cell_of(x, z)]
+    if what == BUILDING { return false }
+    if what == RUBBLE { return kind != TANK }
+    true
+}
+
+pub fn Flow.new(l: Land, kind: u32, west: bool) -> Flow {
+    let n = (FW * FH).to_u64()
+    let f = Flow { kind, west, cost: Vec.filled(n, BLOCKED), far: Vec.filled(n, FAR), draft: Vec.filled(n, FAR), row: 0, sweeps: 0 }
+    while !f.survey(l) {}
+    f
+}
+
+/// Work it all out again, after houses have fallen: one small part for each call. Answers whether
+/// that was the last; until then everybody goes by the old map.
+pub fn Flow.survey(mut f: Flow, l: Land) -> bool {
+    if f.row < FH {
+        for j in f.row..std.num.min(f.row + 24, FH) {
+            for i in 0..FW { f.look(l, i, j) }
+        }
+        f.row += 24
+        return false
+    }
+    // Sweep back and forth until nothing gets shorter.
+    let better = false
+    let back = f.sweeps % 2 == 1
+    for j in 1..FH - 1 {
+        for i in 1..FW - 1 { if (if back { f.relax(FW - 1 - i, FH - 1 - j) } else { f.relax(i, j) }) { better = true } }
+    }
+    f.sweeps += 1
+    if better && f.sweeps < 60 { return false }
+    let done = std.mem.replace(mut f.draft, [])
+    f.draft = std.mem.replace(mut f.far, done)
+    f.row = 0
+    f.sweeps = 0
+    true
+}
+
+priv fn Flow.look(mut f: Flow, l: Land, i: u32, j: u32) {
+    let x = i.to_f32() * 2.0 + 1.0
+    let z = j.to_f32() * 2.0 + 1.0
+    let sum: f32 = 0.0
+    let shut = false
+    // A tank needs more room than a man.
+    let wide: f32 = if f.kind == TANK { 1.6 } else { 0.6 }
+    for k in 0..4u32 {
+        let px = x + (if k % 2 == 0 { wide } else { 0.0 - wide })
+        let pz = z + (if k < 2 { wide } else { 0.0 - wide })
+        if !l.open_to(f.kind, px, pz) {
+            shut = true
+            continue
+        }
+        sum += 0.25 / std.f32.max(l.speed(f.kind, px, pz), 0.2)
+        // Drivers keep out of the deepest mud when they can.
+        if f.kind == TANK { sum += 0.5 * std.f32.max(l.mud(cell_of(px, pz)) - 0.6, 0.0) }
+    }
+    let c = (j * FW + i).to_u64()
+    f.cost[c] = if shut { BLOCKED } else { sum }
+    let there = if f.west { x < front_x(-1.0, 2, z) } else { x > front_x(1.0, 2, z) }
+    f.draft[c] = if there && to_rim(x, z) > 2.0 { 0.0 } else { FAR }
+}
+
+priv fn Flow.relax(mut f: Flow, i: u32, j: u32) -> bool {
+    let c = (j * FW + i).to_u64()
+    let step = f.cost[c] * 2.0
+    let w = FW.to_u64()
+    let beside = std.f32.min(std.f32.min(f.draft[c - 1], f.draft[c + 1]), std.f32.min(f.draft[c - w], f.draft[c + w]))
+    let across = std.f32.min(std.f32.min(f.draft[c - w - 1], f.draft[c - w + 1]), std.f32.min(f.draft[c + w - 1], f.draft[c + w + 1]))
+    let next = std.f32.min(beside + step, across + step * 1.414)
+    if next < f.draft[c] - 0.001 {
+        f.draft[c] = next
+        true
+    } else { false }
+}
+
+/// Which way to go from here, with length 1, or 0, 0 when one has arrived.
+pub fn Flow.way(f: Flow, x: f32, z: f32) -> (f32, f32) {
+    let i = std.f32.to_i32(std.f32.clamp(x * 0.5, 1.0, (FW - 2).to_f32()))
+    let j = std.f32.to_i32(std.f32.clamp(z * 0.5, 1.0, (FH - 2).to_f32()))
+    let w = FW.to_i32()
+    let own = f.far[(j * w + i).to_u64()]
+    let dx: f32 = 0.0
+    let dz: f32 = 0.0
+    if own <= 0.0 { return (dx, dz) }
+    let best: f32 = own
+    for b in -1..=1i32 {
+        for a in -1..=1i32 {
+            let far = f.far[((j + b) * w + i + a).to_u64()]
+            if far < best {
+                best = far
+                dx = a.to_f32()
+                dz = b.to_f32()
+            }
+        }
+    }
+    let long = std.f32.max(std.f32.hypot(dx, dz), 0.001)
+    (dx / long, dz / long)
+}
