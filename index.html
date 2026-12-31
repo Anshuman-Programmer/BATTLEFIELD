@@ -3,13 +3,79 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Battlefield</title>
-    <link rel="icon" href="data:," />
+    <title>Battlefield: Humans vs Robots War Simulation in 3D</title>
+    <meta name="description" content="Watch 6,300 humans and robots fight over trenches and a ruined town, simulated live in your browser. Free, with no download and no sign-up." />
+    <link rel="canonical" href="https://battlefield-zeta.vercel.app/" />
+    <meta name="robots" content="index, follow, max-image-preview:large" />
+    <meta name="author" content="Anshuman Talukdar" />
+    <meta name="theme-color" content="#23241e" />
+
+    <link rel="icon" href="/favicon.ico" sizes="48x48" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Battlefield" />
+    <meta property="og:url" content="https://battlefield-zeta.vercel.app/" />
+    <meta property="og:title" content="Battlefield: Humans vs Robots War Simulation in 3D" />
+    <meta property="og:description" content="6,300 humans and robots at war, simulated live in your browser. Fly over the front, follow one soldier, or call in the bombers." />
+    <meta property="og:image" content="https://battlefield-zeta.vercel.app/og.jpg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="A crowd of steel robots attacks past ruined farmhouses towards the human trenches" />
+    <meta name="twitter:card" content="summary_large_image" />
+
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebSite",
+            "@id": "https://battlefield-zeta.vercel.app/#site",
+            "url": "https://battlefield-zeta.vercel.app/",
+            "name": "Battlefield",
+            "alternateName": "Battlefield: Humans vs Robots",
+            "inLanguage": "en"
+          },
+          {
+            "@type": ["VideoGame", "WebApplication"],
+            "@id": "https://battlefield-zeta.vercel.app/#game",
+            "name": "Battlefield: Humans vs Robots",
+            "url": "https://battlefield-zeta.vercel.app/",
+            "description": "A 3D war simulation that runs in a web browser. About 6,300 humans and robots fight over trenches, villages and a ruined town, and every fighter is simulated one by one.",
+            "image": "https://battlefield-zeta.vercel.app/og.jpg",
+            "screenshot": [
+              "https://battlefield-zeta.vercel.app/robots-attack.webp",
+              "https://battlefield-zeta.vercel.app/air-raid.webp",
+              "https://battlefield-zeta.vercel.app/human-trenches.webp"
+            ],
+            "genre": ["Simulation", "War"],
+            "applicationCategory": "GameApplication",
+            "gamePlatform": "Web browser",
+            "operatingSystem": "Any",
+            "browserRequirements": "Requires JavaScript, WebAssembly and WebGL 2",
+            "inLanguage": "en",
+            "isAccessibleForFree": true,
+            "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+            "author": { "@type": "Person", "name": "Anshuman Talukdar", "url": "https://github.com/Anshuman-Programmer" },
+            "isPartOf": { "@id": "https://battlefield-zeta.vercel.app/#site" }
+          }
+        ]
+      }
+    </script>
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body class="waiting">
     <canvas id="field" aria-label="A wet battlefield with trenches, a ruined town and a river. Scroll to zoom, drag to move, right-drag to turn."></canvas>
-    <div id="loading" role="status"><h1>Battlefield</h1><p id="progress">Digging the trenches</p><div class="bar"><span></span></div></div>
+    <div id="loading">
+      <h1>Battlefield</h1>
+      <p>A war between 3,000 humans and 3,000 robots, simulated live in your browser. Fly over the front, follow one soldier, or call in the bombers.</p>
+      <p id="progress" role="status">Digging the trenches</p>
+      <div class="bar"><span></span></div>
+      <noscript><p>The battle needs JavaScript, WebAssembly and WebGL 2.</p></noscript>
+      <a href="/about">How it works and all controls</a>
+    </div>
     <dl id="ground" class="hud plate" hidden>
       <div id="what"></div>
       <div><dt>wetness</dt><dd id="wet"></dd></div>

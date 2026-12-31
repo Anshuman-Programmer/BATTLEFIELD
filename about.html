@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>About Battlefield: How the Robot War Simulation Works</title>
+    <meta name="description" content="How a browser simulates 6,300 humans and robots at once: the armies, the ground, 574 buildings that can fall, all controls and common questions." />
+    <link rel="canonical" href="https://battlefield-zeta.vercel.app/about" />
+    <meta name="robots" content="index, follow, max-image-preview:large" />
+    <meta name="author" content="Anshuman Talukdar" />
+    <meta name="theme-color" content="#23241e" />
+
+    <link rel="icon" href="/favicon.ico" sizes="48x48" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="Battlefield" />
+    <meta property="og:url" content="https://battlefield-zeta.vercel.app/about" />
+    <meta property="og:title" content="About Battlefield: How the Robot War Simulation Works" />
+    <meta property="og:description" content="How a browser simulates 6,300 humans and robots at once: the armies, the ground, 574 buildings that can fall, all controls and common questions." />
+    <meta property="og:image" content="https://battlefield-zeta.vercel.app/og.jpg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="A crowd of steel robots attacks past ruined farmhouses towards the human trenches" />
+    <meta name="twitter:card" content="summary_large_image" />
+
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "AboutPage",
+            "@id": "https://battlefield-zeta.vercel.app/about#page",
+            "url": "https://battlefield-zeta.vercel.app/about",
+            "name": "About Battlefield: How the Robot War Simulation Works",
+            "description": "How a browser simulates 6,300 humans and robots at once: the armies, the ground, 574 buildings that can fall, all controls and common questions.",
+            "inLanguage": "en",
+            "datePublished": "2026-12-31",
+            "dateModified": "2026-12-31",
+            "about": {
+              "@id": "https://battlefield-zeta.vercel.app/#game"
+            },
+            "isPartOf": {
+              "@id": "https://battlefield-zeta.vercel.app/#site"
+            },
+            "author": {
+              "@type": "Person",
+              "name": "Anshuman Talukdar",
+              "url": "https://github.com/Anshuman-Programmer"
+            }
+          },
+          {
+            "@type": "BreadcrumbList",
+            "itemListElement": [
+              {
+                "@type": "ListItem",
+                "position": 1,
+                "name": "Battlefield",
+                "item": "https://battlefield-zeta.vercel.app/"
+              },
+              {
+                "@type": "ListItem",
+                "position": 2,
+                "name": "About",
+                "item": "https://battlefield-zeta.vercel.app/about"
+              }
+            ]
+          },
+          {
+            "@type": "FAQPage",
+            "@id": "https://battlefield-zeta.vercel.app/about#faq",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "What is Battlefield: Humans vs Robots?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "It is a 3D war simulation that runs in a web browser. About 3,000 humans hold trenches and a ruined town while about 3,000 robots attack them. You watch from any height, follow single fighters, and can drop shells or call in bombers."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Is it free?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. It is free, and there is nothing to download and no account to make."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Is it a game?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "It is closer to a living diorama than a game with levels. The two armies fight on their own. You choose where to look and may join in with shells, barrages and air raids, but there is no score to beat."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "What do I need to run it?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "A current browser with JavaScript, WebAssembly and WebGL 2. A computer with a separate graphics card is best. The first start can take a while, because the graphics card has to prepare the whole scene."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How is it made?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "The war is written in the Blood programming language and compiled to WebAssembly. It runs on its own thread at 20 steps a second. The picture is drawn with three.js and WebGL."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Is this part of the Battlefield series by Electronic Arts?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "No. This is an independent project and has no connection with Electronic Arts or its Battlefield games."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+    <link rel="stylesheet" href="/src/about.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Battlefield: humans vs robots</h1>
+        <p class="lead">Battlefield is a free 3D war simulation that runs in a web browser. About 3,000 humans hold trenches and a ruined town against about 3,000 robots, and every fighter is simulated one by one.</p>
+        <a class="go" href="/">Enter the battle</a>
+      </header>
+
+      <img src="/robots-attack.webp" width="1280" height="720" alt="A crowd of steel robots attacks past two ruined farmhouses towards the human trenches" fetchpriority="high" />
+
+      <section>
+        <h2>The battle in numbers</h2>
+        <table>
+          <tbody>
+            <tr><th scope="row">Fighters and machines at once</th><td>about 6,300</td></tr>
+            <tr><th scope="row">Size of the field</th><td>about 1.5 km across</td></tr>
+            <tr><th scope="row">Pieces of ground</th><td>9.4 million, each half a metre wide</td></tr>
+            <tr><th scope="row">Buildings that can fall</th><td>574</td></tr>
+            <tr><th scope="row">Steps of the simulation</th><td>20 a second</td></tr>
+            <tr><th scope="row">Time between robot waves</th><td>26 seconds</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section>
+        <h2>How the war works</h2>
+        <h3>The armies</h3>
+        <p>Humans hold the trenches in the west and the town in the middle. Robots come from the east in waves. Both sides have riflemen, machine guns, rocket launchers, tanks, mortars, supply trucks and bombers. The robots also bring tall two-legged walkers.</p>
+        <p>Each fighter aims, takes cover, runs and dies on their own. The fallen stay where they fall for a while, and wrecks go on smoking.</p>
+        <img src="/human-trenches.webp" width="1280" height="720" alt="Human trenches lined with sandbags cross green fields in front of the ruined town" loading="lazy" />
+        <h3>The ground</h3>
+        <p>Every piece of ground knows how wet, how grassy and how damaged it is. Mud slows soldiers and can trap a tank. Each shell digs a real crater, and craters fill with water. Rest the pointer on the ground to see its state and how fast a soldier or a tank can cross it.</p>
+        <h3>The buildings</h3>
+        <p>Houses, churches, factories, a station and a town hall break in stages: first windows, then walls and roof, until only rubble is left.</p>
+        <img src="/air-raid.webp" width="1280" height="720" alt="Bombs from an air raid explode in a row across green fields and trenches near a village" loading="lazy" />
+      </section>
+
+      <section>
+        <h2>Controls</h2>
+        <table>
+          <tbody>
+            <tr><th scope="row">Zoom</th><td>Scroll</td></tr>
+            <tr><th scope="row">Move</th><td>Drag</td></tr>
+            <tr><th scope="row">Turn and tilt</th><td>Drag with the right button</td></tr>
+            <tr><th scope="row">Jump to a place</th><td><kbd>1</kbd> to <kbd>9</kbd> and <kbd>0</kbd>, or the buttons on the left</td></tr>
+            <tr><th scope="row">Follow a fighter</th><td>The Humans and Robots buttons at the bottom</td></tr>
+            <tr><th scope="row">Aim single shells</th><td><kbd>X</kbd>, then click the ground</td></tr>
+            <tr><th scope="row">Barrage</th><td><kbd>B</kbd></td></tr>
+            <tr><th scope="row">Human air raid</th><td><kbd>N</kbd></td></tr>
+            <tr><th scope="row">Robot air raid</th><td><kbd>M</kbd></td></tr>
+            <tr><th scope="row">Smoke at the map edge</th><td><kbd>G</kbd></td></tr>
+            <tr><th scope="row">Hide or show the controls</th><td><kbd>H</kbd></td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section>
+        <h2>Common questions</h2>
+        <h3>What is Battlefield: Humans vs Robots?</h3>
+        <p>It is a 3D war simulation that runs in a web browser. About 3,000 humans hold trenches and a ruined town while about 3,000 robots attack them. You watch from any height, follow single fighters, and can drop shells or call in bombers.</p>
+        <h3>Is it free?</h3>
+        <p>Yes. It is free, and there is nothing to download and no account to make.</p>
+        <h3>Is it a game?</h3>
+        <p>It is closer to a living diorama than a game with levels. The two armies fight on their own. You choose where to look and may join in with shells, barrages and air raids, but there is no score to beat.</p>
+        <h3>What do I need to run it?</h3>
+        <p>A current browser with JavaScript, WebAssembly and WebGL 2. A computer with a separate graphics card is best. The first start can take a while, because the graphics card has to prepare the whole scene.</p>
+        <h3>How is it made?</h3>
+        <p>The war is written in the Blood programming language and compiled to WebAssembly. It runs on its own thread at 20 steps a second. The picture is drawn with three.js and WebGL.</p>
+        <h3>Is this part of the Battlefield series by Electronic Arts?</h3>
+        <p>No. This is an independent project and has no connection with Electronic Arts or its Battlefield games.</p>
+      </section>
+
+      <footer>
+        <a class="go" href="/">Enter the battle</a>
+        <p>Made by <a href="https://github.com/Anshuman-Programmer" rel="author">Anshuman Talukdar</a>. The <a href="https://github.com/Anshuman-Programmer/BATTLEFIELD">source code is on GitHub</a>.</p>
+      </footer>
+    </main>
+  </body>
+</html>

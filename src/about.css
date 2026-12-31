@@ -1,0 +1,27 @@
+/* The page of words: the same dark metal and brass as the controls over the battle. */
+:root {
+  color-scheme: dark; font: 18px/1.6 Bahnschrift, 'DIN Alternate', 'Roboto Condensed', 'Arial Narrow', system-ui, sans-serif;
+  --bone: #efe9d6; --dust: #b9b096; --line: #0d0d09; --brass: #d9c98d;
+  color: var(--bone); background: #1d1c15;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { max-width: 760px; margin: 0 auto; padding: 56px 20px 64px; }
+h1, h2, h3 { line-height: 1.15; text-wrap: balance; }
+h1 { margin: 0; font-size: clamp(34px, 7vw, 52px); }
+h2 { margin: 56px 0 16px; font-size: 30px; }
+h3 { margin: 30px 0 6px; font-size: 21px; }
+p { margin: 0 0 14px; max-width: 66ch; }
+.lead { margin: 18px 0 24px; font-size: 21px; line-height: 1.5; color: #d8d1ba; }
+img { display: block; width: 100%; height: auto; margin: 32px 0; border: 1px solid var(--line); border-radius: 7px; background: #2a2620; }
+a { color: var(--brass); text-underline-offset: 3px; }
+a:hover { color: var(--bone); }
+a:focus-visible { outline: 2px solid var(--brass); outline-offset: 3px; }
+.go { display: inline-block; padding: 11px 22px 14px; font-weight: 600; text-decoration: none; color: #22200f; border: 1px solid var(--line); border-radius: 5px; background: linear-gradient(#efe0a6, #c0ad6c); box-shadow: inset 0 1px 0 #fff9, inset 0 -3px 0 #7d6e3d; }
+.go:hover { color: #22200f; filter: brightness(1.08); }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: 10px 0; text-align: left; vertical-align: top; border-bottom: 1px solid #3c3a2c; }
+th { width: 46%; padding-right: 16px; font-weight: 400; color: var(--dust); }
+kbd { display: inline-block; min-width: 24px; padding: 0 7px; text-align: center; font: inherit; font-size: 15px; color: #22200f; background: var(--brass); border-radius: 3px; }
+footer { margin-top: 56px; }
+footer p { margin-top: 24px; color: var(--dust); }

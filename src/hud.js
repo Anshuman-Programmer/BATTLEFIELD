@@ -46,6 +46,7 @@ document.body.insertAdjacentHTML('beforeend', `
   <div class="hud plate" id="tools">
     ${button('id="edge" aria-pressed="true"', 'edge', 'Smoke edge', 'Hide the edge of the map in smoke', 'G')}
     ${button('id="hide"', 'hide', 'Hide controls', 'Clear the screen. Press H to bring them back', 'H')}
+    <a class="button" href="/about" target="_blank" aria-label="About" data-tip="How it works and all controls">${icon('about')}</a>
     <span class="stat" data-name="Craters" data-tip="Shell holes in the ground">${icon('crater')}<b id="craters">0</b></span>
     <span class="stat" data-name="Speed" data-tip="Pictures drawn every second">${icon('speed')}<b id="fps">0</b></span>
   </div>

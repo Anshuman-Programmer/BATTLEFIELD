@@ -16,18 +16,18 @@ b, strong { font-weight: 600; }
 /* Painted metal: a dark plate with a rim, and buttons that stand on it and go down when pressed. */
 .hud { position: fixed; user-select: none; transition: opacity .25s; }
 .plate { background: var(--metal); border: 1px solid var(--line); border-radius: 7px; box-shadow: inset 0 1px 0 #ffffff24, inset 0 0 0 1px #ffffff0d, 0 5px 16px #0007; padding: 7px; }
-button {
+button, .button {
   --top: #6f6a4e; --low: #4a4733; --foot: #26251a;
   position: relative; display: grid; place-items: center; align-content: center; gap: 3px; width: 44px; height: 42px; padding: 0 2px 2px; overflow: hidden;
   font: inherit; color: var(--bone); cursor: pointer; border: 1px solid var(--line); border-radius: 5px;
   background: linear-gradient(var(--top), var(--low)); box-shadow: inset 0 1px 0 #ffffff45, inset 0 -3px 0 var(--foot); text-shadow: 0 1px 1px #000a;
   transition: filter .12s, transform .06s;
 }
-button svg { filter: drop-shadow(0 1px 1px #000a); }
+button svg, .button svg { filter: drop-shadow(0 1px 1px #000a); }
 button b { font-size: 12px; line-height: 1; white-space: nowrap; }
-button:hover { filter: brightness(1.22); }
-button:active { transform: translateY(2px); box-shadow: inset 0 2px 5px #0009; }
-button:focus-visible { outline: 2px solid var(--brass); outline-offset: 2px; }
+button:hover, .button:hover { filter: brightness(1.22); }
+button:active, .button:active { transform: translateY(2px); box-shadow: inset 0 2px 5px #0009; }
+button:focus-visible, .button:focus-visible, #loading a:focus-visible { outline: 2px solid var(--brass); outline-offset: 2px; }
 button[aria-pressed='true'], button[aria-current] { color: #22200f; text-shadow: none; background: linear-gradient(#efe0a6, #c0ad6c); box-shadow: inset 0 1px 0 #fff9, inset 0 -3px 0 #7d6e3d; }
 button[aria-pressed='true'] svg, button[aria-current] svg { filter: none; }
 
@@ -94,7 +94,8 @@ button[aria-pressed='true'] svg, button[aria-current] svg { filter: none; }
 #loading { position: fixed; inset: 0; z-index: 9; display: grid; place-content: center; justify-items: center; gap: 12px; background: radial-gradient(circle at 50% 45%, #3a3b32, #1a1b16 75%); transition: opacity .6s; }
 #loading.done { opacity: 0; pointer-events: none; }
 #loading h1 { margin: 0; font-size: 52px; line-height: 1; font-weight: 700; text-shadow: 0 3px 0 #0008; }
-#loading p { margin: 0; font-size: 16px; color: var(--dust); max-width: 60ch; text-align: center; }
+#loading p { margin: 0; font-size: 16px; color: var(--dust); max-width: min(52ch, 100vw - 40px); text-align: center; text-wrap: balance; }
+#loading a { margin-top: 10px; color: var(--brass); font-size: 16px; text-underline-offset: 3px; }
 .bar { width: 280px; height: 12px; border: 1px solid var(--line); border-radius: 3px; background: #15150f; overflow: hidden; }
 .bar span { display: block; width: 40%; height: 100%; background: linear-gradient(#efe0a6, #b29f60); animation: load 1.5s ease-in-out infinite alternate; }
 @keyframes load { from { transform: translateX(-20%); } to { transform: translateX(170%); } }
@@ -112,4 +113,6 @@ button[aria-pressed='true'] svg, button[aria-current] svg { filter: none; }
   #dock section { flex: none; }
 }
 @media (max-width: 760px) { #places { top: 76px; left: 8px; right: 8px; transform: none; display: flex; overflow-x: auto; } #places button { flex: none; } }
+@media (max-width: 480px) { #tools { right: 8px; gap: 5px; padding: 6px; } #tools button, #tools .button { width: 36px; } }
+@media (max-width: 385px) { .badge { display: none; } }
 @media (prefers-reduced-motion: reduce) { *, ::after { animation-duration: .01s !important; transition: none !important; } .bar span { animation: none; width: 100%; } }

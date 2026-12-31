@@ -1,0 +1,19 @@
+# Battlefield: Humans vs Robots
+
+> A free 3D war simulation that runs in a web browser. About 3,000 humans hold trenches and a ruined town against about 3,000 robots, and every fighter is simulated one by one.
+
+- Price: free, with no download and no account
+- Needs: a current browser with JavaScript, WebAssembly and WebGL 2
+- Scale: about 6,300 fighters and machines at once, on a field about 1.5 km across
+- Ground: 9.4 million pieces, each with its own wetness, grass and damage
+- Buildings: 574, and all of them can fall
+- Simulation: written in the Blood programming language, compiled to WebAssembly, 20 steps a second
+- Picture: three.js and WebGL
+- Author: Anshuman Talukdar
+- Not connected with Electronic Arts or its Battlefield games
+
+## Pages
+
+- [The battle](https://battlefield-zeta.vercel.app/): the simulation itself
+- [About](https://battlefield-zeta.vercel.app/about): how it works, all controls and common questions
+- [Source code](https://github.com/Anshuman-Programmer/BATTLEFIELD): the simulation in Blood and the picture in JavaScript
